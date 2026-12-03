@@ -6,7 +6,7 @@ import pytest                                                 # test framework a
 from sklearn.ensemble import RandomForestRegressor            # same model class and defaults used in train.py
 from sklearn.metrics import root_mean_squared_error           # sklearn 1.4+ dedicated RMSE function; no squared kwarg
 
-from models.features import create_features, get_feature_target  # shared feature pipeline
+from models.features import create_features, chronological_split  # shared feature pipeline + time split
 from models.train import forest_settings                      # per-city forest settings — the same ones the image is built with
 
 # ── Model Size Budget ─────────────────────────────────────────────────────
@@ -20,16 +20,18 @@ _DEFAULT_MAX_MODEL_MB = 25                                    # 50 trees + 5-row
 
 # ── City Config ───────────────────────────────────────────────────────────
 # Each tuple: (csv_path, city_label, rmse_threshold)
-# Thresholds carry ~50% headroom above trained RMSE to absorb minor random-state variance
-# while still catching meaningful data-quality or feature-pipeline regressions.
+# Thresholds sit above the true time-split RMSE (v4.5.2) with 12–59% headroom to absorb minor
+# random-state variance while still catching meaningful data-quality or feature-pipeline regressions.
+# v4.5.2 RMSEs are on the newest 20% in time; earlier figures (in brackets) came from a split that
+# held out days 25–31 of every month because five CSVs were stored in DD/MM/YYYY text order.
 # All six cities load from data/processed/ (uppercase Seoul schema).
 _CITY_CONFIGS = [
-    ("data/processed/seoul_bike_sharing.csv",  "seoul",  2080),  # v4.5.1 RMSE 1363.03 (was 1386.77 unlimited); 2022-2025 OA-15182; threshold = round(1386.77 × 1.5)
-    ("data/processed/london_bike_sharing.csv", "london",  350),  # v4.5.1 RMSE 312.75 (was 316.6 unlimited); threshold 350
-    ("data/processed/nyc_bike_sharing.csv",    "nyc",     500),  # v4.5.1 RMSE 469.26 (was 470.8 unlimited); threshold 500
-    ("data/processed/dc_bike_sharing.csv",     "dc",      150),  # v4.5.1 RMSE 119.54 (was 119.3 unlimited); threshold 150
-    ("data/processed/paris_bike_sharing.csv",  "paris",    40),  # v4.5.1 RMSE  20.59 (was 20.51 unlimited; post-v4.3.0 tz fix + Option B drop 2022); threshold 40 (normalised MEAN scale)
-    ("data/processed/chicago_bike_sharing.csv","chicago",  350),  # v4.5.1 RMSE 200.69 (was 202.99 unlimited); threshold 350
+    ("data/processed/seoul_bike_sharing.csv",  "seoul",  2080),  # v4.5.2 RMSE 1637.84 (v4.5.1 1363.03); 2022-2025 OA-15182; 27% headroom
+    ("data/processed/london_bike_sharing.csv", "london",  350),  # v4.5.2 RMSE 312.75 (unchanged: London's CSV was already time-ordered); 12% headroom
+    ("data/processed/nyc_bike_sharing.csv",    "nyc",     750),  # v4.5.2 RMSE 661.78 (v4.5.1 469.26); ridership growth the forest can't extrapolate; 13% headroom
+    ("data/processed/dc_bike_sharing.csv",     "dc",      150),  # v4.5.2 RMSE 123.42 (v4.5.1 119.54); 22% headroom
+    ("data/processed/paris_bike_sharing.csv",  "paris",    40),  # v4.5.2 RMSE  25.18 (v4.5.1 20.59; 2022 dropped since v4.3.0); normalised MEAN scale; 59% headroom
+    ("data/processed/chicago_bike_sharing.csv","chicago",  350),  # v4.5.2 RMSE 237.87 (v4.5.1 200.69); 47% headroom
 ]
 
 
@@ -50,12 +52,9 @@ def test_city_rmse_within_threshold(csv_path, city, threshold):
     # ── Load + feature engineering ────────────────────────────────────────
     df = pd.read_csv(csv_path)                               # load committed city CSV from repo
     df = create_features(df)                                 # derive year/month/day/dayofweek from DATE
-    X, y = get_feature_target(df)                           # one-hot encode categoricals; drop DATE and target
 
-    # ── Chronological 80/20 split (mirrors train.py exactly) ─────────────
-    split_idx = int(len(df) * 0.8)                          # 80% boundary — no shuffle, preserves time order
-    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]  # earlier rows for training
-    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]  # later rows for evaluation
+    # ── Chronological 80/20 split (the same function train.py uses) ──────
+    X_train, X_test, y_train, y_test = chronological_split(df)  # time-sorted: older 80% train, newest 20% test
 
     # ── Train ─────────────────────────────────────────────────────────────
     model = RandomForestRegressor(                           # matches train.py hyperparameters exactly

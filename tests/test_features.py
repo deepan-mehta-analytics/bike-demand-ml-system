@@ -2,7 +2,7 @@
 import pandas as pd                                           # DataFrame construction for test fixtures
 import pytest                                                 # test framework and fixture decorator
 
-from models.features import create_features, get_feature_target  # functions under test
+from models.features import create_features, get_feature_target, chronological_split  # functions under test
 
 
 # ── Frozen Feature Schema ─────────────────────────────────────────────────
@@ -162,3 +162,34 @@ def test_feature_schema_is_frozen(full_schema_df):
         "  - rebuild and push the Vertex AI training container (Dockerfile.training)\n"
         "  - verify RMSE gates still pass: pytest -m slow tests/test_model_accuracy.py"
     )
+
+
+# ── Chronological split ───────────────────────────────────────────────────
+
+@pytest.fixture
+def text_ordered_df(sample_df):
+    """Ten days × two hours, stored in DD/MM/YYYY *text* order like 5 of the 6 city CSVs (v4.5.2 bug)."""
+    base = sample_df.iloc[0].to_dict()                        # reuse every column from the one-row fixture
+    days = pd.date_range("2018-01-01", periods=10, freq="D")  # 1–10 January 2018
+    rows = [dict(base, DATE=d.strftime("%d/%m/%Y"), HOUR=h, RENTED_BIKE_COUNT=i)  # one row per day and hour
+            for i, (d, h) in enumerate((d, h) for d in days for h in (8, 17))]    # target = true time position
+    df = pd.DataFrame(rows)                                   # 20 rows in true time order
+    df["DATE"] = df["DATE"].astype(str)                       # keep DATE as text, as in the CSVs
+    return df.sort_values("DATE", kind="stable").reset_index(drop=True)  # text sort: 01/01, 02/01, … but by day-first string
+
+
+def test_chronological_split_holds_out_the_newest_rows(text_ordered_df):
+    """The test rows must be the newest 20% in time, whatever order the file is in."""
+    shuffled = text_ordered_df.sample(frac=1, random_state=0)  # also prove it is independent of input order
+    X_train, X_test, y_train, y_test = chronological_split(create_features(shuffled))  # function under test
+    assert len(X_train) == 16 and len(X_test) == 4            # 80 / 20 of 20 rows
+    assert y_train.max() < y_test.min()                       # every test row is later than every training row
+    assert list(y_test) == [16, 17, 18, 19]                   # exactly the last two days, in time order
+
+
+def test_chronological_split_respects_hour_within_a_day(text_ordered_df):
+    """Rows on the same date are ordered by HOUR, so 17:00 is never trained on while 08:00 is tested."""
+    flipped = text_ordered_df.sort_values(["DATE", "HOUR"], ascending=[True, False])  # 17:00 before 08:00 each day
+    _, _, y_train, y_test = chronological_split(create_features(flipped), train_fraction=0.85)  # 17 train / 3 test rows
+    assert list(y_test) == [17, 18, 19]                       # day 9 17:00, then day 10 08:00 and 17:00
+    assert y_train.max() == 16                                # day 9 08:00 is the last training row

@@ -47,3 +47,24 @@ def get_feature_target(df: pd.DataFrame):
     y = df[target]                                           # isolate hourly demand count as the target Series
     X = pd.get_dummies(X)                                    # one-hot encode all remaining categorical columns
     return X, y                                              # return (feature matrix DataFrame, target Series)
+
+
+# ── Chronological Train / Test Split ────────────────────────────────────────
+
+def chronological_split(df: pd.DataFrame, train_fraction: float = 0.80):
+    """Sort rows by time, then hold out the newest rows for testing.
+
+    `df` must come from create_features (DATE already parsed). The city CSVs are
+    not guaranteed to be in time order: until v4.5.2, five of the six were stored
+    in DD/MM/YYYY text order, so "the last 20% of rows" was days 25–31 of every
+    month rather than the newest period. Sorting here, in the one function every
+    caller uses, makes the hold-out a true future period.
+
+    Returns:
+        X_train, X_test, y_train, y_test
+    """
+    df = df.sort_values(["DATE", "HOUR"], kind="stable")    # true time order: date first, then hour of day
+    X, y = get_feature_target(df)                            # one-hot encode after sorting; column set is order-independent
+    split_idx = int(len(X) * train_fraction)                 # boundary between older (train) and newer (test) rows
+    return (X.iloc[:split_idx], X.iloc[split_idx:],          # older rows train, newest rows test
+            y.iloc[:split_idx], y.iloc[split_idx:])          # targets aligned with the same rows

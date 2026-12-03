@@ -40,7 +40,7 @@ from sklearn.metrics import mean_absolute_error   # secondary evaluation metric 
 from sklearn.metrics import mean_squared_error    # primary evaluation metric (MSE → RMSE)
 
 from models.features import create_features       # shared feature engineering pipeline
-from models.features import get_feature_target    # feature/target split with OHE encoding
+from models.features import chronological_split   # time-sorted 80/20 split with OHE encoding
 from models.features import load_data             # CSV → DataFrame loader
 
 # ── Dry-run guard ─────────────────────────────────────────────
@@ -164,16 +164,12 @@ def retrain_all_cities() -> None:
 
         df = load_data(data_path)                 # load city CSV from disk (once, shared across combos)
         df = create_features(df)                  # add year/month/day/dayofweek derived columns
-        X, y = get_feature_target(df)             # feature matrix and target series (OHE applied)
 
         # ── Chronological 80/20 split ─────────────────────────
         # Temporal demand data has autocorrelation — random split leaks future patterns into training.
-        # Chronological split evaluates whether the model generalises to unseen future periods.
-        split_idx = int(len(X) * 0.80)            # index marking the 80% boundary
-        X_train = X.iloc[:split_idx]              # first 80% of rows → training (older data)
-        X_test  = X.iloc[split_idx:]              # last 20% of rows → test (most recent data)
-        y_train = y.iloc[:split_idx]              # target values aligned with training rows
-        y_test  = y.iloc[split_idx:]              # target values aligned with test rows
+        # chronological_split sorts by DATE + HOUR first (v4.5.2: five city CSVs were in text order),
+        # so the test rows are a true unseen future period.
+        X_train, X_test, y_train, y_test = chronological_split(df)  # older 80% train, newest 20% test
 
         print(f"\n[{city_name}] {len(X_train)} train rows / {len(X_test)} test rows")  # log split sizes
 

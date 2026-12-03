@@ -6,7 +6,7 @@ from sklearn.metrics import mean_squared_error, mean_absolute_error   # regressi
 from sklearn.ensemble import RandomForestRegressor                     # non-linear ensemble model
 import joblib                                                          # artifact serialisation to .pkl files
 
-from models.features import load_data, create_features, get_feature_target  # shared feature pipeline
+from models.features import load_data, create_features, chronological_split  # shared feature pipeline + time split
 
 
 # ── Per-City Forest Settings ─────────────────────────────────────────────────
@@ -58,7 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=42,
         dest="random_state",
-        help="Random seed for reproducible RF node splits (default: 42); split is now chronological",
+        help="Random seed for reproducible RF node splits (default: 42); the split itself is time-ordered, not random",
     )
     return parser                                                      # return configured parser to caller
 
@@ -80,27 +80,22 @@ def train(city: str, data_path: str, n_estimators: int | None, random_state: int
     # ── Load & Engineer Features ─────────────────────────────────────────────
     df = load_data(data_path)                                          # load city CSV from disk
     df = create_features(df)                                           # derive year/month/day/dayofweek columns
-    X, y = get_feature_target(df)                                      # split into feature matrix and target vector
+
+    # ── Chronological Train / Test Split ────────────────────────────────────
+    # Temporal demand data has autocorrelation — random split leaks future patterns into training.
+    # chronological_split sorts by DATE + HOUR first (v4.5.2: five city CSVs were in text order),
+    # then holds out the newest 20% — the production scenario of predicting an unseen future period.
+    X_train, X_test, y_train, y_test = chronological_split(df)         # older 80% train, newest 20% test
 
     # ── Artifact Directory ───────────────────────────────────────────────────
     artifact_dir = os.path.join("models", "artifacts", city)           # per-city subdirectory e.g. models/artifacts/seoul
     os.makedirs(artifact_dir, exist_ok=True)                           # create directory tree; no-op if already exists
 
     # ── Persist Feature Schema ───────────────────────────────────────────────
-    # Schema is saved before the split — column structure is split-invariant
-    # and must exactly match inference-time schema to prevent train/serve skew.
+    # Column structure is split-invariant and must exactly match the
+    # inference-time schema to prevent train/serve skew.
     schema_path = os.path.join(artifact_dir, "feature_columns.pkl")    # full path for column schema artifact
-    joblib.dump(X.columns.tolist(), schema_path)                       # serialise column name list to disk
-
-    # ── Chronological Train / Test Split ────────────────────────────────────
-    # Temporal demand data has autocorrelation — random split leaks future patterns into training.
-    # Chronological split evaluates whether the model generalises to unseen future periods,
-    # which is the actual production scenario. random_state is kept as a parameter for the RF constructor.
-    split_idx = int(len(X) * 0.80)                                      # index marking 80% of sorted rows
-    X_train = X.iloc[:split_idx]                                        # first 80% rows for training (older data)
-    X_test  = X.iloc[split_idx:]                                        # last 20% rows for test (most recent data)
-    y_train = y.iloc[:split_idx]                                        # target values matching train rows
-    y_test  = y.iloc[split_idx:]                                        # target values matching test rows
+    joblib.dump(X_train.columns.tolist(), schema_path)                 # serialise column name list to disk
 
     # ── Model Training ───────────────────────────────────────────────────────
     # Random Forest is invariant to monotonic feature scaling,
@@ -129,7 +124,7 @@ def train(city: str, data_path: str, n_estimators: int | None, random_state: int
 
     # ── Feature Importances ──────────────────────────────────────────────────
     importance_df = pd.DataFrame({                                     # pair feature names with RF importance scores
-        "feature": X.columns,                                          # column names from post-encoding schema
+        "feature": X_train.columns,                                    # column names from post-encoding schema
         "importance": model.feature_importances_,                      # mean decrease in impurity per feature
     }).sort_values("importance", ascending=False)                      # sort descending so top contributors appear first
 

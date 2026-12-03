@@ -22,7 +22,7 @@ COPY --chown=appuser:appuser . .
 
 # Model Training
 # switch to non-root user before training so artifact files are owned by appuser
-# trains all four city models during the image build; .pkl files are baked into
+# trains all six city models during the image build; .pkl files are baked into
 # the image layer — no volume mount is required at runtime
 USER appuser
 RUN python -m models.train --city seoul --data data/processed/seoul_bike_sharing.csv && \

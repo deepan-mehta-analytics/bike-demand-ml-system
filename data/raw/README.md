@@ -88,7 +88,7 @@ data/raw/
 - **`paris_weather.csv`** — Open-Meteo archive (lat=48.8566, lng=2.3522, timezone=Europe/Paris)
 - **`paris_joined.csv`** — inner join of counter + weather on DATE + HOUR
 - Regenerate with: `python -m data.fetch_paris_weather`
-- **Note on scale:** Paris uses MEAN counter values, not raw station sums — RMSE of 20.59 bikes/hr (post-v4.5.1 size cap; 20.51 post-v4.3.0; was 23.30 in v1.4.0 baseline) is correct for this normalised scale (~50–500/hr range), not directly comparable to other cities' raw counts.
+- **Note on scale:** Paris uses MEAN counter values, not raw station sums — RMSE of 25.18 bikes/hr on a true time-ordered hold-out (v4.5.2; the earlier 20.59, 20.51 and 23.30 came from an unsorted split) is correct for this normalised scale (~50–500/hr range), not directly comparable to other cities' raw counts.
 - **Option B 2022 drop (v4.3.0):** the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, so it is not a time-zone parser bug on our side; the root cause is not identified. The fetch script (`data/fetch_paris_weather.py:135-149`) filters 2022 rows out at the post-concat stage as a data-quality gate. Reversible by removing that single block if upstream ever publishes a correction.
 
 ### Chicago — `chicago/`

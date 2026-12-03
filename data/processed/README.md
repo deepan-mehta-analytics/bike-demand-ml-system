@@ -56,3 +56,4 @@ These files were produced during the original R-based Seoul analysis and are ret
   python -m models.train --city chicago --data data/processed/chicago_bike_sharing.csv
   ```
 - Tree count and size limits come from `forest_settings()` in `models/train.py` (v4.5.1), so these commands produce the same size-capped models the Docker image bakes in
+- **Row order is not guaranteed.** Five files (all but London) are stored in `DD/MM/YYYY` text order, not time order. Training never relies on file order: `chronological_split()` in `models/features.py` sorts by `DATE` then `HOUR` before holding out the newest 20% (v4.5.2)

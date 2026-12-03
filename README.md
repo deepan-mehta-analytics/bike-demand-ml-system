@@ -8,12 +8,12 @@ This project started as the **Python ML backend** for a companion R Shiny capsto
 
 - **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
 - **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*
-- **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,363.03 since v4.5.1); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0, RMSE 20.51). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
-- **CI-enforced accuracy gates** — 111-test pytest suite (48 ML inference + data + 63 cost-audit): schema guards, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
+- **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,637.84 on a true time-ordered hold-out since v4.5.2); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
+- **CI-enforced accuracy gates** — 113-test pytest suite (50 ML inference + data + 63 cost-audit): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
 
 **Engineering choices that signal the skills**
 
-Three decisions in the version history show judgment beyond "make it work":
+Four decisions in the version history show judgment beyond "make it work":
 
 *GCP pipeline right-sizing (v3.1.0):* The live station data pipeline shipped first as **Apache Beam / Dataflow** — managed streaming, Pub/Sub ingestion, windowed aggregations. After running it in production, it was rebuilt:
 
@@ -21,7 +21,9 @@ Three decisions in the version history show judgment beyond "make it work":
 - **What replaced it** — a **Cloud Run** service triggered by **Cloud Scheduler** (5-min cron, OIDC auth), writing station snapshots to a BigQuery 7-day partitioned table via load jobs — unconditionally free at this volume.
 - **Outcome** — the same live data in the Shiny GCP Stream tab; zero always-free-tier cost; no Beam pipeline, no job monitoring.
 
-*Data quality discipline (v4.3.0):* Paris 2022 training data was dropped as a data-quality gate: its rush-hour peaks came two hours later than 2023 and 2024 in every month; root cause not identified. Together with the same release's time-zone fix, RMSE improved from 23.30 → 20.51. Knowing when to *exclude* data — and being able to justify it against the metric — is a model engineering judgment the RMSE tables in this repo make explicit.
+*Data quality discipline (v4.3.0):* Paris 2022 training data was dropped as a data-quality gate: its rush-hour peaks came two hours later than 2023 and 2024 in every month; root cause not identified. Together with the same release's time-zone fix, RMSE improved from 23.30 → 20.51 (both measured on the pre-v4.5.2 split). Knowing when to *exclude* data — and being able to justify it against the metric — is a model engineering judgment the RMSE tables in this repo make explicit.
+
+*Honest evaluation (v4.5.2):* An audit of the "chronological 80/20 split" found that five of the six city CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the test set was days 25–31 of every month rather than the newest period. Sorting by time before the split raised the reported RMSE by 3–41% (London unchanged); those higher numbers are the honest ones and are the ones published. A follow-up experiment tested six ways of handling demand trends across all cities before choosing a direction (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
 
 *Service-layer architecture:* Business logic lives in `services/predictor.py`, not in `api/app.py`. The API surface calls the service; the service calls the inference pipeline. This decoupling means logging, monitoring, A/B testing, or model versioning can be wired in without touching the API contract — a standard production ML engineering pattern that notebook-to-API migrations routinely skip.
 
@@ -47,6 +49,7 @@ Three decisions in the version history show judgment beyond "make it work":
 [![Status](https://img.shields.io/badge/v4.4.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.4.0)
 [![Status](https://img.shields.io/badge/v4.5.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.0)
 [![Status](https://img.shields.io/badge/v4.5.1-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.1)
+[![Status](https://img.shields.io/badge/v4.5.2-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.2)
 [![Cloud Run](https://img.shields.io/badge/Cloud_Run-Live-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app)
 [![GBFS Poller](https://img.shields.io/badge/GBFS_Poller-Live-brightgreen?style=for-the-badge&logo=googlecloud&logoColor=white)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
 [![Prometheus](https://img.shields.io/badge/Prometheus-metrics-orange?style=for-the-badge&logo=prometheus&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app/metrics)
@@ -105,7 +108,7 @@ Public bike-share operators need to forecast hourly demand in order to balance f
 ## 🏗️ System Architecture
 
 ```
-[Raw CSV]  ──►  [Feature Engineering]  ──►  [Train / Test Split]
+[Raw CSV]  ──►  [Feature Engineering]  ──►  [Time-ordered Train / Test Split]
      ──►  [Random Forest Training]  ──►  [Persist Model + Feature Schema]
                                                      │
                                                      ▼
@@ -114,7 +117,7 @@ Public bike-share operators need to forecast hourly demand in order to balance f
 
 | Component | Module | Responsibility |
 |---|---|---|
-| 📊 Features | `models/features.py` | Datetime parsing, temporal feature extraction, one-hot encoding |
+| 📊 Features | `models/features.py` | Datetime parsing, temporal feature extraction, one-hot encoding, `chronological_split` (sort by time, hold out the newest 20%) |
 | 🎓 Training | `models/train.py` | Train RF, evaluate (RMSE), persist artifacts, report feature importances |
 | 🔮 Inference | `models/predict.py` | Load artifacts, transform input, align schema, generate predictions |
 | 🧠 Service | `services/predictor.py` | Lazy-loaded singleton wrapping the inference pipeline |
@@ -161,7 +164,7 @@ bike-demand-ml-system/
 │   └── processed/                      ← Seoul-schema CSVs ready for models/train.py
 │
 ├── models/
-│   ├── features.py                     ← shared feature pipeline (used by train + predict)
+│   ├── features.py                     ← shared feature pipeline (used by train + predict) + chronological_split (used by train, retrain and the accuracy gates)
 │   ├── train.py                        ← training CLI: --city, --data; per-city forest_settings(); saves to artifacts/<city>/
 │   ├── predict.py                      ← inference pipeline: load_artifacts(city), predict()
 │   ├── export_feature_importance.py    ← writes reports/feature_importance.csv (per-city factor weights) for the Shiny "What drives demand" chart
@@ -175,7 +178,7 @@ bike-demand-ml-system/
 │       └── chicago/                    ← random_forest_model.pkl + feature_columns.pkl
 │
 ├── reports/
-│   └── feature_importance.csv          ← per-city feature importances of the v4.5.1 models (one-hot columns summed), consumed by the Shiny dashboard
+│   └── feature_importance.csv          ← per-city feature importances of the v4.5.2 models (one-hot columns summed), consumed by the Shiny dashboard
 │
 ├── services/
 │   └── predictor.py                    ← service layer: lazy singleton, decouples API from ML
@@ -185,7 +188,7 @@ bike-demand-ml-system/
 │
 ├── tests/
 │   ├── conftest.py                     ← anyio asyncio backend fixture for async tests
-│   ├── test_features.py                ← unit tests: temporal extraction, one-hot, frozen schema guard
+│   ├── test_features.py                ← unit tests: temporal extraction, one-hot, frozen schema guard, time-ordered split
 │   ├── test_api.py                     ← integration tests: 200/422 via httpx.AsyncClient
 │   ├── test_model_accuracy.py          ← RMSE + model-size gates: per-city accuracy and size assertions (slow, CI Job 6)
 │   ├── test_fetch_seoul.py             ← Seoul source fetch: annual/monthly CSV globbing + re-run guard against double counting
@@ -298,7 +301,7 @@ curl -X POST http://127.0.0.1:8000/predict \
   }'
 ```
 
-Expected response: `{"predictions": [1557.20]}`
+Expected response: `{"predictions": [1446.74]}`
 
 > **`city`** is optional — defaults to `"Seoul"` if omitted. Pass `"city": "London"`, `"city": "nyc"`, `"city": "Paris"`, `"city": "Chicago"`, or `"city": "Washington DC"` to route to per-city artifacts. Unknown cities fall back to Seoul.
 
@@ -444,11 +447,11 @@ python models/train.py
 pytest tests/
 ```
 
-The suite has ten modules (111 tests) across three tiers — 48 for the ML inference API, data fetchers and the feature-importance export, and 63 for the `cost-audit` service:
+The suite has ten modules (113 tests) across three tiers — 50 for the ML inference API, data fetchers and the feature-importance export, and 63 for the `cost-audit` service:
 
 | Module | Type | What it covers |
 |---|---|---|
-| `tests/test_features.py` | Unit | Temporal extraction, one-hot encoding, frozen schema guard (`test_feature_schema_is_frozen` — fails with retrain instructions if the column set changes) |
+| `tests/test_features.py` | Unit | Temporal extraction, one-hot encoding, frozen schema guard (`test_feature_schema_is_frozen` — fails with retrain instructions if the column set changes), and two `chronological_split` tests proving the hold-out is the newest rows in time whatever order the file is in |
 | `tests/test_api.py` | Integration | `httpx.AsyncClient` against the live ASGI app: 200 for single record, 200 for batch, 422 for wrong type, 422 for missing required field |
 | `tests/test_routing.py` | Unit | No-fallback guarantee: Paris/Chicago/NYC/DC route to their own artifacts; unknown city falls back to Seoul |
 | `tests/test_model_accuracy.py` | Accuracy + size | Per-city gates (6 cities): trains a fresh RF from the committed CSV with the same `forest_settings()` the image uses, asserts RMSE < threshold **and** saved model size ≤ budget (25 MB; Paris 70 MB) so all six fit in the 512 MiB API. Marked `@pytest.mark.slow` — runs only in CI Job 6 |
@@ -481,26 +484,51 @@ CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR →
 
 Artifacts stored at `models/artifacts/<city>/` — train each city with `python -m models.train --city <name> --data <path>`.
 
-All RMSEs use a chronological 80/20 split (oldest 80% → train, newest 20% → test), matching `train.py` exactly. Figures are for the v4.5.1 size-capped models; the unlimited v4.5.0 models are shown for comparison.
+All RMSEs use a true chronological 80/20 split: rows are sorted by date and hour, the oldest 80% train the model and the newest 20% test it (`chronological_split` in `models/features.py`, shared by `train.py`, the retraining job and the CI gates). Figures are for the v4.5.2 models. The v4.5.1 column shows the figures published before v4.5.2: five of the six CSVs were stored in `DD/MM/YYYY` text order and were not re-sorted, so that "newest 20%" was really days 25–31 of every month, an easier test than a genuinely unseen future period.
 
-| City | Dataset | Rows | RMSE (bikes/hr) | v4.5.0 RMSE | Model size | Top Feature | Status |
-|------|---------|------|-----------------|-------------|-----------|-------------|--------|
-| Seoul | Seoul OA-15182 + Open-Meteo | 35,063 | **1,363.03** | 1,386.77 | 255 MB → 20 MB | HOUR (0.48) | ✅ Trained |
-| London | Kaggle London Bike Sharing | 17,414 | **312.75** | 316.56 | 125 MB → 10 MB | HOUR (0.72) | ✅ Trained |
-| NYC | BigQuery `new_york_citibike` + Open-Meteo | 34,187 | **469.26** | 470.76 | 245 MB → 20 MB | HOUR (0.53) | ✅ Trained |
-| Washington DC | Capital Bikeshare CSVs + Open-Meteo | 37,663 | **119.54** | 119.31 | 261 MB → 22 MB | HOUR (0.64) | ✅ Trained |
-| Paris | Vélib' Métropole open data (MEAN scale) + Open-Meteo | 17,539 | **20.59** | 20.51 | 108 MB → 61 MB | HOUR (0.72) | ✅ Trained |
-| Chicago | Divvy Bikes CSVs + Open-Meteo | 32,720 | **200.69** | 202.99 | 231 MB → 19 MB | HOUR (0.40) | ✅ Trained |
+| City | Dataset | Rows | RMSE (bikes/hr) | v4.5.1 RMSE (unsorted split) | Test period | Model size | Top Feature | Status |
+|------|---------|------|-----------------|-------------|-------------|-----------|-------------|--------|
+| Seoul | Seoul OA-15182 + Open-Meteo | 35,063 | **1,637.84** | 1,363.03 | Mar–Dec 2025 | 255 MB → 20 MB | HOUR (0.48) | ✅ Trained |
+| London | Kaggle London Bike Sharing | 17,414 | **312.75** | 312.75 (already time-ordered) | Aug 2016 – Jan 2017 | 125 MB → 10 MB | HOUR (0.72) | ✅ Trained |
+| NYC | BigQuery `new_york_citibike` + Open-Meteo | 34,187 | **661.78** | 469.26 | Aug 2017 – May 2018 | 245 MB → 20 MB | HOUR (0.53) | ✅ Trained |
+| Washington DC | Capital Bikeshare CSVs + Open-Meteo | 37,663 | **123.42** | 119.54 | Jun 2017 – Apr 2018 | 261 MB → 22 MB | HOUR (0.64) | ✅ Trained |
+| Paris | Vélib' Métropole open data (MEAN scale) + Open-Meteo | 17,539 | **25.18** | 20.59 | Aug–Dec 2024 | 108 MB → 59 MB | HOUR (0.70) | ✅ Trained |
+| Chicago | Divvy Bikes CSVs + Open-Meteo | 32,720 | **237.87** | 200.69 | Apr–Dec 2022 | 231 MB → 19 MB | HOUR (0.40) | ✅ Trained |
+
+Model size is the uncompressed size of the unlimited v4.5.0 forest → the size-capped forest (v4.5.2; 37.5 MB for all six once compressed on disk).
+
+### How this system handles changing trends
+
+A true future hold-out exposed that demand levels move over time, and not in one direction. Average hourly demand by year:
+
+| City | Yearly level | Shape |
+|---|---|---|
+| NYC | 923 → 1,136 → 1,585 → 2,140 (2014–2017) | steady growth, +20–35% a year |
+| Seoul | 4,675 → 5,126 → 4,992 → 4,266 (2022–2025) | 15% fall in 2025 |
+| Chicago | 413 → 409 → 640 → 647 (2019–2022) | one step up in 2021, then flat |
+| DC, London, Paris | slow growth or roughly flat | stable |
+
+A Random Forest cannot predict above the levels it trained on, so NYC's newest period is under-predicted by about 270 bikes/hr on average; NYC's source data also has no rows for Oct 2016 – Mar 2017. Six ways of handling this were tested on all six cities with the same true split (change in RMSE against the current model, measured 2026-12-03):
+
+| Approach | Seoul | London | NYC | DC | Paris | Chicago |
+|---|---|---|---|---|---|---|
+| Drop the `year` feature | 0% | +1% | +60% | +12% | +3% | +35% |
+| Predict relative to last year's level | +20% | +3% | +43% | 0% | −9% | +52% |
+| Fit and extend a growth trend | +32% | +1% | −12% | −8% | −3% | +97% |
+| Weight recent rows more | 0% | 0% | 0% | −1% | +1% | +2% |
+| **Retrain every month on the newest data** | **−12%** | +1% | **−7%** | **−5%** | **−9%** | **−3%** |
+
+Extending a fitted trend fixes NYC but doubles Chicago's error and misses Seoul's decline: a fixed trend formula fails as soon as the trend changes. Retraining on the newest data is the only approach that helps or holds in every city. The system's answer is therefore operational rather than a feature trick: **detect** the shift by monitoring each city's prediction bias against actual demand, and **respond** by retraining on fresh data, with the RMSE gate deciding promotion. The retraining job exists (paused at zero cost since June 2026); drift detection and the retraining policy are the v4.7.0 roadmap item. The practical limit for a public-data system is how often each source publishes new trip data.
 
 **Model size (v4.5.1):** unlimited 100-tree forests grew one leaf per training row and reached ~1.2 GB for six cities, which crashed the 512 MiB Cloud Run instance on every `/predict`. `forest_settings()` in `models/train.py` now trains 50 trees with at least 5 rows per leaf (Paris: 100 trees, depth ≤ 15, because its small normalised values lose the most from coarser leaves). With all six loaded the API peaks at ~320 MiB in a 512 MiB Linux container; model files are also saved compressed (153 → 38 MB on disk) because Cloud Run counts cached file data toward the limit. The coarser leaves also regularise the forest, which is why four cities got slightly more accurate.
 
-NYC is the most hour-driven city after DC and Paris — HOUR accounts for 53% of feature importance, reflecting New York's dense commuter cycling pattern. Higher RMSE vs Seoul/London/DC reflects NYC's larger absolute trip volumes.
+NYC is the most hour-driven city after London, Paris and DC — HOUR accounts for 53% of feature importance, reflecting New York's dense commuter cycling pattern. Its RMSE is the highest relative to demand because of the growth trend above.
 
 London's model is dominated by HOUR (0.72), reflecting London's strong commuter cycling pattern. Missing columns (VISIBILITY, DEW_POINT_TEMPERATURE, SOLAR_RADIATION) were zeroed — sourcing these would likely reduce RMSE further.
 
-Washington DC's RMSE of 119.54 is among the lowest — Capital Bikeshare is a smaller system than NYC, so absolute hourly counts are lower. HOUR dominates (0.64), consistent with a strong commuter pattern.
+Washington DC's RMSE of 123.42 is among the lowest — Capital Bikeshare is a smaller system than NYC, so absolute hourly counts are lower. HOUR dominates (0.64), consistent with a strong commuter pattern.
 
-Paris RMSE (20.59) is low because the Vélib' source data uses a normalised MEAN station counter (individual station average ~50–500 bikes/hr), not city-wide summed volume. The v4.3.0 timezone fix (mirroring the Seoul precedent) aligned trips to Paris-local wall-clock time so the join with Open-Meteo weather is hour-accurate; the same release dropped 2022 source data as a data-quality gate after the export was found to peak 2h later than 2023+2024 in both AM and PM rush across DST seasons (root cause not identified). HOUR dominance is 0.72 — the same family of commuter-driven patterns seen in London (0.72), DC (0.64), NYC (0.53), and Seoul (0.48).
+Paris RMSE (25.18) is low because the Vélib' source data uses a normalised MEAN station counter (individual station average ~50–500 bikes/hr), not city-wide summed volume. The v4.3.0 timezone fix (mirroring the Seoul precedent) aligned trips to Paris-local wall-clock time so the join with Open-Meteo weather is hour-accurate; the same release dropped 2022 source data as a data-quality gate after the export was found to peak 2h later than 2023+2024 in both AM and PM rush across DST seasons (root cause not identified). HOUR dominance is 0.70 — the same family of commuter-driven patterns seen in London (0.72), DC (0.64), NYC (0.53), and Seoul (0.48).
 
 See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL + `data/fetch_nyc_weather.py` / `data/fetch_dc_weather.py` for the Open-Meteo join scripts.
 
@@ -509,10 +537,10 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | Metric | Value |
 |---|---|
 | Algorithm | Random Forest Regressor (`n_estimators=50`, `min_samples_leaf=5`, `random_state=42`) |
-| RMSE | **1,363.03** |
-| MAE | **761.23** |
-| MSE | 1,857,842.11 |
-| Train / Test split | Chronological 80/20 — oldest 80% → train, newest 20% → test |
+| RMSE | **1,637.84** |
+| MAE | **1,004.93** |
+| MSE | 2,682,512.96 |
+| Train / Test split | Chronological 80/20, sorted by time — oldest 80% → train, newest 20% (Mar–Dec 2025) → test |
 | Train / Test rows | 28,050 / 7,013 |
 | Data source | Seoul OpenData OA-15182 따릉이 per-trip log + Open-Meteo historical weather (Jan 2022 – Dec 2025) |
 | Scaling | None (RF is scale-invariant — scaling removed from pipeline) |
@@ -521,28 +549,28 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 
 | Rank | Feature | Importance |
 |---|---|---|
-| 1 | `HOUR` | 0.481 |
-| 2 | `TEMPERATURE` | 0.162 |
-| 3 | `RAINFALL` | 0.099 |
-| 4 | `dayofweek` | 0.079 |
-| 5 | `SOLAR_RADIATION` | 0.075 |
-| 6 | `DEW_POINT_TEMPERATURE` | 0.018 |
-| 7 | `SEASONS_Winter` | 0.017 |
-| 8 | `year` | 0.017 |
-| 9 | `HUMIDITY` | 0.015 |
-| 10 | `WIND_SPEED` | 0.013 |
+| 1 | `HOUR` | 0.484 |
+| 2 | `TEMPERATURE` | 0.203 |
+| 3 | `RAINFALL` | 0.093 |
+| 4 | `dayofweek` | 0.078 |
+| 5 | `SOLAR_RADIATION` | 0.059 |
+| 6 | `DEW_POINT_TEMPERATURE` | 0.020 |
+| 7 | `HUMIDITY` | 0.015 |
+| 8 | `WIND_SPEED` | 0.013 |
+| 9 | `SEASONS_Winter` | 0.011 |
+| 10 | `day` | 0.008 |
 
-**Key insight surfaced by the model:** `HOUR` dominates the forecast (0.48), with `TEMPERATURE` (0.16) and `RAINFALL` (0.10) the strongest weather signals — a different shape from the prior UCI 2017–2018 baseline (TEMPERATURE 0.40, HOUR 0.29), which captured a single year of a then-young system. The new 4-year window (2022–2025) reflects a mature, commuter-driven Seoul fleet at ~7× the previous trip volume, so the hour-of-day signal dominates the same way it does in NYC (HOUR 0.53), DC (HOUR 0.64), and London (HOUR 0.72). `VISIBILITY` drops out of the top 10 because Open-Meteo returns a near-constant value (2000) for Seoul — the Random Forest correctly identifies it as non-informative.
+**Key insight surfaced by the model:** `HOUR` dominates the forecast (0.48), with `TEMPERATURE` (0.20) and `RAINFALL` (0.09) the strongest weather signals — a different shape from the prior UCI 2017–2018 baseline (TEMPERATURE 0.40, HOUR 0.29), which captured a single year of a then-young system. The new 4-year window (2022–2025) reflects a mature, commuter-driven Seoul fleet at ~7× the previous trip volume, so the hour-of-day signal dominates the same way it does in NYC (HOUR 0.53), DC (HOUR 0.64), and London (HOUR 0.72). `VISIBILITY` drops out of the top 10 because Open-Meteo returns a near-constant value (2000) for Seoul — the Random Forest correctly identifies it as non-informative.
 
 ### NYC — Random Forest Regressor
 
 | Metric | Value |
 |---|---|
 | Algorithm | Random Forest Regressor (`n_estimators=50`, `min_samples_leaf=5`, `random_state=42`) |
-| RMSE | **469.26** |
-| MAE | **245.73** |
-| MSE | 220,202.01 |
-| Train / Test split | Chronological 80/20 — oldest 80% → train, newest 20% → test |
+| RMSE | **661.78** |
+| MAE | **431.46** |
+| MSE | 437,946.19 |
+| Train / Test split | Chronological 80/20, sorted by time — oldest 80% → train, newest 20% (Aug 2017 – May 2018) → test |
 | Train / Test rows | 27,349 / 6,838 |
 | Data source | BigQuery `new_york_citibike.citibike_trips` (2014–2018) + Open-Meteo historical weather |
 | Rows | 34,187 hourly observations |
@@ -552,27 +580,27 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | Rank | Feature | Importance |
 |---|---|---|
 | 1 | `HOUR` | 0.531 |
-| 2 | `TEMPERATURE` | 0.183 |
-| 3 | `year` | 0.119 |
-| 4 | `dayofweek` | 0.080 |
-| 5 | `RAINFALL` | 0.028 |
-| 6 | `HUMIDITY` | 0.018 |
-| 7 | `month` | 0.015 |
-| 8 | `DEW_POINT_TEMPERATURE` | 0.007 |
-| 9 | `day` | 0.007 |
-| 10 | `WIND_SPEED` | 0.006 |
+| 2 | `TEMPERATURE` | 0.218 |
+| 3 | `year` | 0.092 |
+| 4 | `dayofweek` | 0.081 |
+| 5 | `RAINFALL` | 0.021 |
+| 6 | `HUMIDITY` | 0.020 |
+| 7 | `month` | 0.012 |
+| 8 | `day` | 0.007 |
+| 9 | `WIND_SPEED` | 0.006 |
+| 10 | `DEW_POINT_TEMPERATURE` | 0.006 |
 
-**Key insight:** NYC's HOUR dominance (0.53 vs 0.29 for the old UCI Seoul baseline) reflects the intensity of New York's commuter cycling peaks. `year` ranks 3rd (0.12) — a strong growth trend as Citi Bike expanded from 2014 to 2018 — which Seoul and London don't show as prominently.
+**Key insight:** NYC's HOUR dominance (0.53 vs 0.29 for the old UCI Seoul baseline) reflects the intensity of New York's commuter cycling peaks. `year` ranks 3rd (0.09) — a strong growth trend as Citi Bike expanded from 2014 to 2018 — which Seoul and London don't show as prominently. The same trend is why the true future hold-out is hard for NYC: tree splits on `year` cannot go beyond the last year seen, so the model under-predicts the newest months (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
 
 ### Washington DC — Random Forest Regressor
 
 | Metric | Value |
 |---|---|
 | Algorithm | Random Forest Regressor (`n_estimators=50`, `min_samples_leaf=5`, `random_state=42`) |
-| RMSE | **119.54** |
-| MAE | **66.56** |
-| MSE | 14,289.51 |
-| Train / Test split | Chronological 80/20 — oldest 80% → train, newest 20% → test |
+| RMSE | **123.42** |
+| MAE | **74.97** |
+| MSE | 15,231.44 |
+| Train / Test split | Chronological 80/20, sorted by time — oldest 80% → train, newest 20% (Jun 2017 – Apr 2018) → test |
 | Train / Test rows | 30,130 / 7,533 |
 | Data source | Capital Bikeshare CSVs (2014–2018) + Open-Meteo historical weather |
 | Rows | 37,663 hourly observations |
@@ -581,18 +609,18 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 
 | Rank | Feature | Importance |
 |---|---|---|
-| 1 | `HOUR` | 0.635 |
-| 2 | `TEMPERATURE` | 0.178 |
-| 3 | `dayofweek` | 0.085 |
-| 4 | `HUMIDITY` | 0.034 |
-| 5 | `RAINFALL` | 0.021 |
-| 6 | `year` | 0.017 |
-| 7 | `day` | 0.007 |
-| 8 | `DEW_POINT_TEMPERATURE` | 0.007 |
-| 9 | `WIND_SPEED` | 0.007 |
-| 10 | `month` | 0.006 |
+| 1 | `HOUR` | 0.637 |
+| 2 | `TEMPERATURE` | 0.181 |
+| 3 | `dayofweek` | 0.081 |
+| 4 | `HUMIDITY` | 0.036 |
+| 5 | `RAINFALL` | 0.019 |
+| 6 | `year` | 0.011 |
+| 7 | `day` | 0.009 |
+| 8 | `month` | 0.008 |
+| 9 | `DEW_POINT_TEMPERATURE` | 0.007 |
+| 10 | `WIND_SPEED` | 0.007 |
 
-**Key insight:** DC's RMSE (119.54) is the lowest among the city-wide-volume models (Paris uses a normalised per-station scale) because Capital Bikeshare's hourly volumes are smaller than NYC's, making the absolute error lower. HOUR dominates even more strongly (0.64) — DC's commuter pattern is highly regular. `year` ranks 6th (0.02), unlike NYC's 3rd (0.12), because DC's system was already mature by 2014.
+**Key insight:** DC's RMSE (123.42) is the lowest among the city-wide-volume models (Paris uses a normalised per-station scale) because Capital Bikeshare's hourly volumes are smaller than NYC's, making the absolute error lower. HOUR dominates even more strongly (0.64) — DC's commuter pattern is highly regular. `year` ranks 6th (0.01), unlike NYC's 3rd (0.09), because DC's system was already mature by 2014; its error rose only 3% on the true future hold-out.
 
 ---
 
@@ -602,7 +630,7 @@ End-to-end verification against a freshly trained model running behind `uvicorn`
 
 | Scenario | Input | Predicted Demand |
 |---|---|---|
-| Single record — winter 8 AM | `TEMP=-5.2`, `HOUR=8`, `SEASONS=Winter` | **1557.20** bikes (v4.5.1 model; 1570.26 on v4.5.0) |
+| Single record — winter 8 AM | `TEMP=-5.2`, `HOUR=8`, `SEASONS=Winter` | **1446.74** bikes (v4.5.2 model; 1557.20 on v4.5.1, 1570.26 on v4.5.0) |
 | Batch — summer rush hour | `HOUR=18`, `SEASONS=Summer`, `TEMP=24.3` | **16731.78** bikes (measured on the v4.5.0 model) |
 | Batch — summer 03:00 | `HOUR=3`, `SEASONS=Summer`, `TEMP=18.2` | **1066.15** bikes (measured on the v4.5.0 model) |
 | Malformed input | `HOUR="not-an-int"` | **HTTP 422** (Pydantic validation rejected; re-checked on v4.5.1) |
@@ -632,7 +660,9 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 - ~~No hyperparameter tuning (GridSearch / Optuna)~~ — **v4.0.0 shipped:** `pipeline/retrain_job.py` runs a 6-combo `n_estimators` × `max_features` sweep per city weekly on Vertex AI with an RMSE gate before promoting to MLflow Production ✅ (GridSearch/Optuna not currently used; the sweep is sufficient at portfolio scale)
 - ~~No experiment tracking (MLflow / Vertex AI)~~ — **v4.0.0 shipped:** `pipeline/retrain_job.py` weekly sweep + GCS-backed MLflow + RMSE gate; **4 of 6 cities** live in MLflow Production registry (Seoul / London / NYC / DC). Paris and Chicago were open promotion candidates. *(Deactivated June 2026 — portfolio mode; GCS mlflow/ prefix deleted, Cloud Scheduler removed. Re-enable by redeploying `bike-demand-trigger` and restoring the cron.)* ✅
 - **Paris 2022 source export dropped as a data-quality gate** — the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, which rules out a time-zone parsing cause on our side. 33% of available Paris source rows filtered out in v4.3.0 via a single reversible block in `data/fetch_paris_weather.py`. Root cause not identified (a source-export quirk or a genuine 2022 behaviour shift); revisit if it is found or upstream publishes a correction.
-- **No automated drift monitoring on inference inputs yet** — there is no scheduled job that compares live weather distributions against the training baseline. Targeted in v4.6.0.
+- ~~"Chronological" split was not time-ordered for five cities~~ — five CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the hold-out was days 25–31 of every month and published RMSEs were 3–41% optimistic. **v4.5.2:** `chronological_split` sorts by time first, guarded by two tests; honest RMSEs published ✅
+- **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
+- **NYC source data gap** — the BigQuery `new_york_citibike` export has no rows for Oct 2016 – Mar 2017, so the model never sees a 2017 winter.
 - ~~API instance ran out of memory on every `/predict`~~ — unlimited forests needed 515–766 MiB in a 512 MiB Cloud Run instance, so each request killed the instance and the next one cold-started (3–8 s per city). **v4.5.1:** size-capped forests stored compressed (38 MB on disk for six), verified on Cloud Run with zero memory-limit errors, guarded by a CI size gate ✅
 - No request authentication or rate-limiting on the API. Production option: Google Cloud API Gateway with API keys in front of Cloud Run, plus Cloud Armor rate limiting
 - ~~No structured logging or observability hooks~~ — structured JSON → Cloud Logging + Prometheus `/metrics` shipped in v2.1.0 ✅
@@ -715,7 +745,7 @@ For NYC, the inverse logic applies — Citi Bike publishes a 17-year history int
 - [x] `pipeline/vertex_trigger.py` — Cloud Run HTTP endpoint: POST → submit CustomJob async; `aiplatform_v1.JobServiceClient` with `scheduling.timeout: 1800s` server-side billing cap
 - [x] `Dockerfile.training` + `requirements-vertex.txt` — training container; `python -m pipeline.retrain_job` CMD; CI Job 6 green ✅
 - [x] `config/gcp_config.yaml` — `vertex_ai:` (job_timeout_seconds: 1800, n1-highmem-2) + `mlflow:` + `retraining:` blocks
-- [x] `models/train.py` — chronological 80/20 split (correctness fix); MAE metric added
+- [x] `models/train.py` — chronological 80/20 split (correctness fix; rows were not sorted by time until v4.5.2); MAE metric added
 - [x] `.github/workflows/ci.yml` — Job 6: build + push `bike-demand-training` to GAR on merge to main *(removed 2026-06-01 with the retraining pause, `6a08324`)*
 - [x] GCP provisioned — Vertex AI API enabled; `vertex-sa` SA + IAM; `bike-demand-trigger` Cloud Run live; Cloud Scheduler (Sundays 02:00 UTC); Cloud Monitoring email alerts (log-based)
 - [x] Task 9 verification — manual Vertex AI job ran ~10 min; 4 of 6 cities (Seoul / London / NYC / DC) in MLflow Production registry at v4.0.0 cut-off; `gs://bike-demand-staging/mlflow/mlflow.db` uploaded; 47 model artifacts in GCS. Paris and Chicago promotion is open candidate (b) in PROJECT-STATUS.md Next Step
@@ -764,11 +794,21 @@ A daily read-only audit that catches resource accumulation (registry bloat, forg
 - [x] Memory stays at 512 MiB, so no extra Cloud Run cost. Verified on revision `00112`: 12 `/predict` calls across all six cities, zero memory-limit errors, zero restarts; warm calls ~0.3 s per city (was 3–8 s)
 - [x] `.dockerignore` excludes `mlruns/` and `data/raw/` — local builds sent ~24 GB of gitignored files to Docker and stalled; now ~70 s
 
+### v4.5.2 — True Chronological Split ✅ Done (2026-12-03)
+
+- [x] Found while preparing an evaluation write-up: five of six processed CSVs (Seoul, NYC, DC, Paris, Chicago) are in `DD/MM/YYYY` text order and the split never re-sorted them, so the "newest 20%" was days 25–31 of every month (only 2–5% of test rows were newer than every training row); London's CSV was already time-ordered
+- [x] `models/features.py` — `chronological_split()` sorts by `DATE` then `HOUR` before holding out the newest 20%; `train.py`, `pipeline/retrain_job.py` and `tests/test_model_accuracy.py` all call it, so they cannot diverge again
+- [x] `tests/test_features.py` — two tests: the hold-out is the newest rows whatever the file order, and hours are ordered within a day
+- [x] Honest RMSE on a true future period: Seoul 1,363.03 → 1,637.84, NYC 469.26 → 661.78, DC 119.54 → 123.42, Paris 20.59 → 25.18, Chicago 200.69 → 237.87, London unchanged (312.75)
+- [x] NYC investigated before resetting its CI limit (500 → 750): ridership growth the forest cannot extrapolate plus a source-data gap, not a pipeline fault
+- [x] Six trend-handling approaches tested on all cities; monthly retraining is the only one that helps or holds everywhere → drift detection + retraining policy scheduled for v4.7.0
+- [x] Models retrained (37.5 MB compressed for six, all within the size gate); `reports/feature_importance.csv` regenerated
+
 ### Phase 7 — Automated Test Suite ✅ Done (2026-05-18)
 
 - [x] `pytest.ini` — register `slow` marker (`-m slow` excludes RMSE gate tests from fast CI job)
 - [x] `tests/test_features.py` — `test_feature_schema_is_frozen`: frozen-set guard on 21 columns; failure message names all 6 cities + Vertex AI retrain steps
-- [x] `tests/test_model_accuracy.py` — 6 `@pytest.mark.slow` RMSE gate tests (Seoul / London / NYC / DC / Paris / Chicago); chronological 80/20 split matches `train.py` exactly
+- [x] `tests/test_model_accuracy.py` — 6 `@pytest.mark.slow` RMSE gate tests (Seoul / London / NYC / DC / Paris / Chicago); same 80/20 split as `train.py` (shared `chronological_split` since v4.5.2)
 - [x] `tests/test_routing.py` — 5 no-fallback routing tests: paris → paris, chicago → chicago, "new york" → nyc, "washington dc" → dc, unknown → seoul fallback; uses real sklearn RF + `tmp_path` to catch feature-alignment bugs
 - [x] `.github/workflows/ci.yml` Job 6 (`accuracy`) — parallel to Job 2; runs `pytest -m slow` on push to main only; ~5 min wall time (6 RF training runs)
 

@@ -1,0 +1,29 @@
+name: Availability calibration
+
+on:
+  schedule:
+    # Mondays 03:00 UTC, once a week
+    - cron: "0 3 * * 1"
+  # allows a manual run from the Actions tab or `gh workflow run`
+  workflow_dispatch:
+
+jobs:
+
+  calibrate:
+    name: Measure availability thresholds
+    runs-on: ubuntu-26.04        # pinned image; never ubuntu-latest (see Runner pin guard in ci.yml)
+    steps:
+      # check out the pipeline code
+      - uses: actions/checkout@v6
+      # provision Python, same version as the other workflows
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      # install only what the job imports (the full Beam stack in requirements-pipeline.txt is not needed)
+      - run: pip install pandas==3.0.2 pyarrow==16.1.0 google-cloud-bigquery==3.34.0
+      # authenticate to GCP with the existing service account key secret
+      - uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      # measure thresholds and drain rates, then replace both BigQuery tables
+      - run: python -m pipeline.run_availability_calibration

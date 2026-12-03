@@ -1,5 +1,7 @@
 """Tests for pipeline.availability_calibration (pure pandas, no BigQuery)."""
 # ── Imports ───────────────────────────────────────────────────────────────
+from datetime import date                                    # run date passed to build_tables
+
 import pandas as pd                                           # DataFrame construction for test fixtures
 
 from pipeline.availability_calibration import (               # functions under test
@@ -10,6 +12,7 @@ from pipeline.availability_calibration import (               # functions under 
     drain_rates,                                              # per-station per-hour net change
     measure_thresholds,                                       # measures Few / Plenty thresholds for a city
 )
+from pipeline.run_availability_calibration import build_tables  # weekly job logic without I/O
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -155,3 +158,30 @@ def test_drain_rates_min_obs():
     assert result.iloc[0]["net_change_per_30min"] == -2.5     # mean of the four changes
     assert result.iloc[0]["observations"] == 4                # observation count reported
     assert list(result.columns) == ["city", "station_id", "local_hour", "net_change_per_30min", "observations"]  # exact output columns
+
+
+# ── build_tables (end to end from raw snapshots) ──────────────────────────
+
+def test_build_tables_rule_rows_for_unmeasured():
+    sawtooth = [10 - (step % 11) for step in range(288 * 4)]  # bikes fall 10 -> 0 then jump back to 10, over 4 full days
+    raw = make_frame("nyc", pd.Timestamp("2026-01-05", tz="America/New_York").tz_convert("UTC"), sawtooth)  # one station, 4 local days, nyc only
+    raw = pd.concat([raw, raw.iloc[:50]], ignore_index=True)  # duplicate rows must not make windows look incomplete
+    thresholds, drains = build_tables(raw, date(2026, 1, 9))  # run the whole pure job: add_outcome -> measure_thresholds -> tables
+    assert list(thresholds["city"]) == ["nyc", "dc", "london", "chicago", "paris", "seoul"]  # all six cities, fixed order
+    nyc = thresholds[thresholds["city"] == "nyc"].iloc[0]     # the measured row
+    assert nyc["source"] == "measured"                        # four covered days is enough to measure
+    assert nyc["days_of_data"] == 4                           # four fully covered local days
+    assert nyc["observations"] > 1000                         # many complete rows behind the numbers
+    assert nyc["measured_on"] == date(2026, 1, 9)             # stamped with the run date
+    assert int(nyc["red_max"]) < int(nyc["green_min_normal"]) <= int(nyc["green_min_busy"])  # Few ends before Plenty starts
+    assert 0 <= nyc["red_max"] <= 4                           # red clamp
+    assert 3 <= nyc["green_min_normal"] <= 15 and 3 <= nyc["green_min_busy"] <= 15  # green clamp
+    assert nyc["red_max"] == 4 and nyc["green_min_normal"] == 7  # sawtooth empties from counts 1-6 only, so 4 clamped and 7 safe
+    rules = thresholds[thresholds["city"] != "nyc"]           # the five unmeasured cities
+    assert (rules["source"] == "rule").all()                  # no data, so rule rows
+    assert rules[["red_max", "green_min_normal", "green_min_busy"]].isna().all().all()  # thresholds are NULL for rule rows
+    assert (rules["lookahead_min"] == 30).all()               # look-ahead is always 30 minutes
+    assert (thresholds["lookahead_min"] == 30).all()          # also for the measured row
+    assert set(drains["city"]) == {"nyc"}                     # drain rates only exist for the measured city
+    assert len(drains) > 0                                    # and there are some
+    assert list(drains.columns) == ["city", "station_id", "local_hour", "net_change_per_30min", "observations"]  # table layout

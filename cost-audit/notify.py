@@ -129,32 +129,44 @@ def format_alert_message(alerts: list) -> str:                          # conver
     return "\n".join(lines)                                             # Slack renders \n as line breaks
 
 
-# ── One-line summary for the email alert ──────────────────────────────────────
+# ── Summary for the email alert ───────────────────────────────────────────────
 # The email comes from a Cloud Monitoring log alert, which copies text out of a
-# single log entry (about 1,000 characters at most), so the summary is one line,
-# without Slack markup, and cut short with a pointer to Slack if it is too long.
+# single log entry (about 1,000 characters at most) into the policy's markdown
+# documentation. Owner (2026-12-03): the one-line version read as clutter, so
+# each problem gets its own block: a bold numbered tag line, then "Why it
+# matters" and "What to do" on their own lines. main.py writes this as one JSON
+# log entry so the line breaks survive (plain stderr is split per line).
 
-def plain_summary(alerts: list) -> str:                                 # numbered, tagged, single-line, no markup
-    """Return the problems as one plain line, under SUMMARY_LIMIT characters."""
-    parts = []                                                          # one part per problem
+EMAIL_LINE_BREAK = "  \n"                                               # markdown hard line break (two spaces + newline)
+EMAIL_GAP = "\n\n"                                                      # blank line = new paragraph between problems
+
+
+def _clean(text: str) -> str:                                           # remove characters that would clash with our markdown
+    """Strip Slack/markdown markup characters and newlines from one piece of wording."""
+    return text.replace("`", "").replace("*", "").replace("\n", " ")  # keep underscores: they appear in real resource names
+
+
+def plain_summary(alerts: list) -> str:                                 # one markdown block per problem, under the copy limit
+    """Return the problems as markdown blocks for the email, under SUMMARY_LIMIT characters."""
+    parts = []                                                          # one block per problem
     for number, alert in enumerate(alerts, start=1):                    # number problems from 1
         d = describe_alert(alert)                                       # plain wording
-        part = (f"{number}) [{d['urgency']}] {d['what']} Why it matters: {d['why']} "
-                f"What to do: {d['action']}")                           # tag + what + why + action
-        parts.append(part.replace("`", "").replace("*", "").replace("\n", " "))  # strip Slack markup
-    text = " ".join(parts)                                              # single line
+        parts.append(f"**{number}. {d['urgency']}:** {_clean(d['what'])}"   # bold numbered tag + what happened
+                     f"{EMAIL_LINE_BREAK}*Why it matters:* {_clean(d['why'])}"   # reason on its own line
+                     f"{EMAIL_LINE_BREAK}*What to do:* {_clean(d['action'])}")   # action on its own line
+    text = EMAIL_GAP.join(parts)                                        # blank line between problems
     if len(text) <= SUMMARY_LIMIT:                                      # fits: send everything
         return text
-    room = SUMMARY_LIMIT - len(MORE_IN_SLACK) - 1                       # space left before the pointer
+    room = SUMMARY_LIMIT - len(MORE_IN_SLACK) - len(EMAIL_GAP)          # space left before the pointer
     kept = ""                                                           # whole problems that fit
     for part in parts:                                                  # keep whole problems while they fit
-        candidate = f"{kept} {part}".strip()                            # add the next problem
+        candidate = f"{kept}{EMAIL_GAP}{part}" if kept else part        # add the next problem
         if len(candidate) > room:                                       # would overflow
             break
         kept = candidate                                                # accept it
     if not kept:                                                        # even the first problem is too long
         kept = parts[0][: room - 3].rstrip() + "..."                    # cut it mid-way
-    return f"{kept} {MORE_IN_SLACK}"                                    # point to Slack for the rest
+    return f"{kept}{EMAIL_GAP}{MORE_IN_SLACK}"                          # point to Slack for the rest, on its own line
 
 
 # ── Slack Delivery ─────────────────────────────────────────────────────────────

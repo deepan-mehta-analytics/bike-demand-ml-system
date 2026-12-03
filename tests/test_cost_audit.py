@@ -200,20 +200,27 @@ def test_slack_message_shows_tag_why_and_what_to_do_for_each_problem():
     assert "Act now = " in msg                                          # tag legend included
 
 
-def test_plain_summary_is_one_line_without_slack_markup():
-    """The email summary is a single line (it travels inside one log entry) with no Slack formatting."""
+def test_plain_summary_gives_each_problem_its_own_markdown_block():
+    """The email summary has one block per problem: bold numbered tag line, then why and what-to-do lines."""
     text = plain_summary(ALL_ALERT_EXAMPLES[:2])                        # two problems
-    assert "\n" not in text                                             # single log line
-    assert "`" not in text and "*" not in text                          # no Slack markup characters
-    assert text.startswith("1) [Can wait] ") and " 2) [Check soon] " in text  # numbered, tagged problems
-    assert "Why it matters:" in text and "What to do:" in text          # reasons and actions included
+    blocks = text.split("\n\n")                                         # blank line separates problems
+    assert len(blocks) == 2                                             # one block each
+    assert blocks[0].startswith("**1. Can wait:** ")                    # bold numbered tag for problem 1
+    assert blocks[1].startswith("**2. Check soon:** ")                  # bold numbered tag for problem 2
+    for block in blocks:                                                # each block has three lines
+        lines = block.split("  \n")                                     # markdown hard line breaks
+        assert len(lines) == 3                                          # what / why / what to do
+        assert lines[1].startswith("*Why it matters:* ")                # reason line
+        assert lines[2].startswith("*What to do:* ")                    # action line
+    assert "`" not in text                                              # Slack code markup stripped
 
 
 def test_plain_summary_stays_under_the_email_copy_limit():
     """Many problems are cut short with a pointer to Slack, so the email copy is never silently truncated."""
     text = plain_summary(ALL_ALERT_EXAMPLES)                            # all 14 alert types at once
     assert len(text) <= 950                                             # under Google's ~1,000-character copy limit
-    assert text.endswith("(full list in Slack #cost-alerts)")           # tells the reader where the rest is
+    assert text.endswith("\n\n(full list in Slack #cost-alerts)")       # tells the reader where the rest is, on its own line
+    assert text.count("**") % 2 == 0                                    # only whole problems kept: bold markers stay paired
 
 
 def test_single_problem_header_is_singular():
@@ -597,6 +604,7 @@ def test_format_gbfs_poller_messages():
 
 # ── main.py integration tests ─────────────────────────────────────────────────
 import importlib                                                        # used to reload main module after env var changes  # noqa: E402
+import json                                                             # parses the handler's JSON log entry  # noqa: E402
 
 
 def _healthy_check_readings():                                          # helper — NOT a pytest fixture, used only in integration tests
@@ -637,7 +645,7 @@ def test_audit_handler_silent_when_all_healthy():
     mock_alert.assert_not_called()                                      # core contract: no email on a healthy day
 
 
-def test_audit_handler_sends_email_when_threshold_tripped(monkeypatch, caplog):
+def test_audit_handler_sends_email_when_threshold_tripped(monkeypatch, capsys):
     """Handler calls send_alert exactly once when at least one threshold is breached."""
     import sys                                                          # needed to inject a fake secretmanager into sys.modules
 
@@ -685,11 +693,14 @@ def test_audit_handler_sends_email_when_threshold_tripped(monkeypatch, caplog):
          patch("main.check_gbfs_poller",       return_value=tripped["gbfs_poller"]), \
          patch("main.send_alert")           as mock_alert:          # intercept email delivery
         mock_alert.return_value = True                                  # simulate email accepted
-        with caplog.at_level("INFO"):                                   # capture the handler's log lines
-            body, status = audit_main.audit(MagicMock())
+        body, status = audit_main.audit(MagicMock())                    # run the handler; the email line goes to stdout
 
     assert status == 200                                                # always 200
     mock_alert.assert_called_once()                                     # exactly one email when a threshold trips
-    complete = [r.getMessage() for r in caplog.records if "Audit complete" in r.getMessage()]  # the line the email alert watches
-    assert complete and complete[0].startswith("Audit complete: 1 threshold(s) tripped [Can wait] || 1) [Can wait] ")  # count, headline tag, summary
-    assert "Why it matters:" in complete[0] and "What to do:" in complete[0]  # the email gets the reason and action too
+    entries = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]  # JSON log entries on stdout
+    complete = [e for e in entries if "Audit complete" in e["message"]]  # the entry the email alert watches
+    assert len(complete) == 1 and complete[0]["severity"] == "INFO"     # exactly one structured INFO entry
+    message = complete[0]["message"]                                    # the text Cloud Logging stores as jsonPayload.message
+    assert message.startswith("Audit complete: 1 threshold(s) tripped [Can wait] || **1. Can wait:** ")  # count, headline tag, summary
+    assert "*Why it matters:*" in message and "*What to do:*" in message  # the email gets the reason and action too
+    assert "\n" in message                                              # line breaks survive inside the one entry

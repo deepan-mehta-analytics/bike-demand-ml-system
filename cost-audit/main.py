@@ -1,5 +1,6 @@
 # ── Imports ───────────────────────────────────────────────────────────────────
 import os                                                               # environment variable access for config
+import json                                                             # one-line JSON log entry for the email alert
 import logging                                                          # structured logging to stdout (Cloud Logging reads it)
 import functions_framework                                              # HTTP handler decorator for Cloud Run deployment
 
@@ -26,6 +27,11 @@ LOCATION = os.environ.get("GCP_LOCATION", "us-central1")              # GCP regi
 AR_REPO = os.environ.get("AR_REPO", "bike-demand-repo")                # Artifact Registry repo name
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET_NAME", "cost-audit-slack-webhook")  # Secret Manager secret holding the Slack incoming-webhook URL
 DRY_RUN = os.environ.get("DRY_RUN", "").lower() == "true"             # when true: log payload and return, skip Slack POST
+
+
+def log_for_email(message: str) -> None:                                # one structured log entry, line breaks kept
+    """Write one INFO log entry as a JSON line; Cloud Logging stores it as jsonPayload.message with newlines intact."""
+    print(json.dumps({"severity": "INFO", "message": message}), flush=True)  # single stdout line; Cloud Run parses JSON
 
 
 # ── HTTP Handler ──────────────────────────────────────────────────────────────
@@ -68,9 +74,11 @@ def audit(request):
         return ("OK — all checks healthy", 200)                        # 200 so Scheduler marks the job successful
 
     # ── Log the outcome for the email alert ───────────────────────────────────
-    # Cloud Monitoring policy "cost-audit found a problem" matches this line and
-    # copies the count, the [tag] and everything after "|| " into the email.
-    logger.info(f"Audit complete: {len(alerts)} threshold(s) tripped [{overall_urgency(alerts)}] || {plain_summary(alerts)}")  # one line, plain words
+    # Cloud Monitoring policy "cost-audit found a problem" matches this entry's
+    # jsonPayload.message and copies the count, the [tag] and everything after
+    # "|| " into the email. It is written as one JSON line because Cloud Run
+    # splits plain log output at every newline, and the summary has several.
+    log_for_email(f"Audit complete: {len(alerts)} threshold(s) tripped [{overall_urgency(alerts)}] || {plain_summary(alerts)}")
 
     # ── Format + deliver ───────────────────────────────────────────────────────
     message = format_alert_message(alerts)                              # convert alert dicts to a Slack-ready string

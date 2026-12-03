@@ -7,6 +7,10 @@ on:
   # allows a manual run from the Actions tab or `gh workflow run`
   workflow_dispatch:
 
+# least-privilege token: the job only needs to read the repo
+permissions:
+  contents: read
+
 jobs:
 
   calibrate:
@@ -20,9 +24,9 @@ jobs:
         with:
           python-version: "3.11"
       # install only what the job imports (the full Beam stack in requirements-pipeline.txt is not needed)
-      - run: pip install pandas==3.0.2 pyarrow==16.1.0 google-cloud-bigquery==3.34.0
-      # authenticate to GCP with the existing service account key secret
-      - uses: google-github-actions/auth@v3
+      - run: pip install pandas==3.0.2 pyarrow==16.1.0 google-cloud-bigquery==3.34.0 db-dtypes==1.9.0
+      # authenticate to GCP with the existing service account key secret; pinned to the v3.0.0 commit because it receives the key
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
       # measure thresholds and drain rates, then replace both BigQuery tables

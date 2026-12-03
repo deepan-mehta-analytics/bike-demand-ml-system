@@ -140,6 +140,7 @@ bike-demand-ml-system/
 │
 ├── data/
 │   ├── prepare_city_data.py            ← normalise city CSVs to Seoul schema
+│   ├── fetch_seoul_weather.py          ← OA-15182 monthly per-trip CSVs → hourly counts + Open-Meteo join for Seoul
 │   ├── fetch_nyc_weather.py            ← Open-Meteo historical fetch + join for NYC
 │   ├── fetch_dc_weather.py             ← Capital Bikeshare trip aggregation + Open-Meteo join for DC
 │   ├── fetch_paris_weather.py          ← Vélib' Métropole counter ZIPs + Open-Meteo join for Paris
@@ -187,7 +188,17 @@ bike-demand-ml-system/
 │   ├── test_export_feature_importance.py ← one-hot folding + ordering for the feature-importance export
 │   ├── test_pipeline.py                ← Dataflow pipeline tests: DoFn unit + DirectRunner end-to-end (needs requirements-pipeline.txt)
 │   ├── test_window_agg.py              ← v3.1.0 poller: 5-min window aggregator unit tests (avg/min/max, multi-city, rounding)
-│   └── test_gbfs_poller_service.py     ← v3.1.0 poller: FastAPI service contract tests
+│   ├── test_gbfs_poller_service.py     ← v3.1.0 poller: FastAPI service contract tests
+│   └── test_cost_audit.py              ← cost-audit: thresholds, plain-English alert wording, mocked checks, handler
+│
+├── cost-audit/                         ← v4.4.0 daily read-only cost audit (private Cloud Run service, Scheduler 09:00 UTC)
+│   ├── main.py                         ← HTTP handler: run checks → evaluate → Slack post + one JSON log line for the email alert
+│   ├── checks.py                       ← 9 read-only resource readers (registry, VMs, Vertex, BigQuery, spend, GCS, Cloud Run, memory errors, GBFS poller)
+│   ├── thresholds.py                   ← pure threshold evaluation, no GCP calls
+│   ├── notify.py                       ← plain-English wording + urgency tags; Slack message and markdown email summary
+│   ├── email_alert_template.md         ← documentation text of the Cloud Monitoring email alert policy
+│   ├── Dockerfile                      ← functions-framework image
+│   └── requirements.txt                ← cost-audit-only dependencies
 │
 ├── config/
 │   └── gcp_config.yaml                 ← GCP project, Pub/Sub topic, BigQuery, Dataflow, GBFS city URLs
@@ -729,10 +740,11 @@ A daily read-only audit that catches resource accumulation (registry bloat, forg
 - [x] `cost-audit/checks.py` — 7 read-only resource readers at ship (Artifact Registry, Compute, Vertex via REST, BigQuery storage + MTD billing query, GCS, Cloud Run via REST), 8 since 2026-11-26 (+ Cloud Run memory-limit errors via Cloud Logging), 9 since 2026-11-27 (+ GBFS poller calls, runtime and data freshness); each independent so one failed read never aborts the scan
 - [x] `cost-audit/notify.py` — `format_alert_message` (Slack mrkdwn) + `send_alert` (incoming-webhook POST)
 - [x] `cost-audit/main.py` — functions-framework HTTP handler: runs all checks, evaluates, posts to Slack **only on breach** (silent on healthy days), always returns 200, `DRY_RUN` support
-- [x] `tests/test_cost_audit.py` — 26 tests at v4.4.0 ship (11 threshold eval + 4 notify + 9 mocked check functions + 2 handler integration); 32 after the 2026-11-26 memory-error check (+2 check, +3 threshold, +1 notify); 42 after the 2026-11-27 poller check (+2 check, +7 threshold, +1 notify); 60 after the same day's plain-English alert wording (+18 notify); 63 after urgency tags (+3 notify)
+- [x] `tests/test_cost_audit.py` — 26 tests at v4.4.0 ship (11 threshold eval + 4 notify + 9 mocked check functions + 2 handler integration); 32 after the 2026-11-26 memory-error check (+2 check, +3 threshold, +1 notify); 42 after the 2026-11-27 poller check (+2 check, +7 threshold, +1 notify); 60 after the same day's plain-English alert wording (+18 notify); 63 after urgency tags (+3 notify); still 63 after the 2026-12-03 email layout (summary and handler tests rewritten for the markdown blocks and JSON log line)
 - [x] Cloud Run memory-error check (2026-11-26, after v4.5.1) — `check_cloud_run_memory_errors()` counts "Memory limit of … exceeded" log entries per service over 24 h via the Cloud Logging REST API and alerts on any; a check that raises now posts a `check_failed` alert instead of silently looking healthy. Needs `roles/logging.viewer` on `cost-audit-sa` and a redeploy of `cost-audit` to go live
 - [x] GBFS poller check (2026-11-27, poller restart) — `check_gbfs_poller()` reads the poller's Cloud Run request logs (calls + summed latency) and the newest `station_snapshots` row; alerts on > 320 calls/day (schedule = 288), > 2,880 s runtime/day (normal ~1,150 s; free tier ends near ~5,500 s), or data older than 60 min (silent stop). Live on `cost-audit-00009-7xm`; first run read 2 calls, 4 s, data 4 min old → no poller alert
 - [x] Plain-English alerts + email (2026-11-27) — every alert type now carries an urgency tag (Act now / Check soon / Can wait) and says what happened, why it matters and what to do, in Slack and by email; the email adds a short intro, the tag key and console links. The email comes from a Cloud Monitoring log-based alert policy ("cost-audit found a problem") that matches the audit's `Audit complete: N threshold(s) tripped || <summary>` line and copies the count and summary into the subject and body, so it arrives even when Slack is open elsewhere. Cost: free until at least 2027-09-01, then $0.35/month for the policy
+- [x] Email layout (2026-12-03) — the one-line summary read as clutter, so each problem is now its own block in the email: a bold numbered tag line, then "Why it matters" and "What to do" on separate lines, under headed sections with named links. `main.py` writes the audit line as one JSON log entry (Cloud Run splits plain output at every newline), and the policy reads `jsonPayload.message`; its documentation text now lives in `cost-audit/email_alert_template.md`. Tested with a temporary policy and one synthetic log entry before switching the live policy; live on `cost-audit-00012-gg7`. Google always shows the extracted summary once more as a grey label chip at the top; that part of the email can't be changed
 - [x] GCP provisioned — private `cost-audit` Cloud Run service (`maxScale=1`, read-only `cost-audit-sa`); `cost-audit-cron` Cloud Scheduler (daily 09:00 UTC, OIDC); Slack webhook URL in Secret Manager
 - [x] Cost-safety — Scheduler-triggered (not Pub/Sub-push, structurally avoids the kill-switch retry-storm); all free-tier reads; no Cloud Monitoring custom-metric writes; ~450 vCPU-sec/month vs 180k free
 - [x] End-to-end verified — live run tripped 2 real registry-bloat thresholds and delivered the alert to Slack; delivery switched email → Slack incoming webhook (Microsoft app passwords require 2FA + consumer Outlook SMTP basic-auth is deprecated)

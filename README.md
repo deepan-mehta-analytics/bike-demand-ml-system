@@ -789,6 +789,18 @@ Six city datasets are normalised to a common 14-column Seoul schema before train
 
 **Shared schema (14 columns):** `DATE`, `HOUR`, `TEMPERATURE`, `HUMIDITY`, `WIND_SPEED`, `VISIBILITY`, `DEW_POINT_TEMPERATURE`, `SOLAR_RADIATION`, `RAINFALL`, `SNOWFALL`, `SEASONS`, `HOLIDAY`, `FUNCTIONING_DAY`, `RENTED_BIKE_COUNT`
 
+### Data terms and attribution
+
+Each source keeps its own licence and terms; this project follows them and is not affiliated with or endorsed by any bike-share operator or transport authority. Operator names are used only to identify where the data comes from.
+
+| Source | Terms |
+|---|---|
+| London live stations (TfL BikePoint) | Powered by TfL Open Data — [TfL Transport Data Service terms](https://tfl.gov.uk/corporate/terms-and-conditions/transport-data-service) (based on the Open Government Licence v2.0) |
+| New York, Chicago, Washington DC (Citi Bike, Divvy, Capital Bikeshare) | Data provided by Lyft Bikes and Scooters, LLC under each system's data licence agreement (e.g. [Citi Bike](https://ride.citibikenyc.com/data-sharing-policy)); names and logos belong to their owners |
+| Paris (Vélib' Métropole) | [Licence Ouverte / Open Licence (Etalab)](https://prim.iledefrance-mobilites.fr/en/apis/idfm-velib) |
+| Seoul (Seoul Open Data Plaza) | Terms on the [dataset page](https://data.seoul.go.kr/dataList/OA-15182/F/1/datasetView.do) |
+| Weather (Open-Meteo, OpenWeather) | Each provider's attribution terms ([Open-Meteo](https://open-meteo.com/), [OpenWeather](https://openweathermap.org/)) |
+
 ---
 
 ## 👤 Author
@@ -800,3 +812,11 @@ Six city datasets are normalised to a common 14-column Seoul schema before train
 - Experience in ETL pipelines, predictive modelling, and analytical databases
 
 🔗 GitHub: [deepan-mehta-analytics](https://github.com/deepan-mehta-analytics)
+
+---
+
+## 📄 License
+
+**All rights reserved.** © 2026 Deepan Mehta. The code is published for viewing only; no licence is granted to use, copy, modify or distribute it without written permission — see [LICENSE](LICENSE). Versions up to and including `2e29341` (release `v4.5.1`) were released under the MIT License, and copies of those versions stay under it.
+
+---

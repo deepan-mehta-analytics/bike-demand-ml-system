@@ -9,7 +9,8 @@ This project started as the **Python ML backend** for a companion R Shiny capsto
 - **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
 - **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*
 - **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,637.84 on a true time-ordered hold-out since v4.5.2); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
-- **CI-enforced accuracy gates** — 113-test pytest suite (50 ML inference + data + 63 cost-audit): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
+- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables for the Shiny dashboard's "Few / Plenty" filters. Written and unit-tested; cloud run still to be verified.
+- **CI-enforced accuracy gates** — 125-test pytest suite (62 ML inference + data + availability calibration + 63 cost-audit): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
 
 **Engineering choices that signal the skills**
 
@@ -144,6 +145,7 @@ bike-demand-ml-system/
 │
 ├── .github/
 │   └── workflows/
+│       ├── availability-calibration.yml ← Mondays 03:00 UTC + manual: weekly availability calibration job (ubuntu-26.04)
 │       └── ci.yml                      ← lint → pytest → docker build → GHCR + GAR push → Cloud Run deploy; RMSE gates; runner pin guard (all on ubuntu-26.04)
 │
 ├── data/
@@ -197,6 +199,7 @@ bike-demand-ml-system/
 │   ├── test_pipeline.py                ← Dataflow pipeline tests: DoFn unit + DirectRunner end-to-end (needs requirements-pipeline.txt)
 │   ├── test_window_agg.py              ← v3.1.0 poller: 5-min window aggregator unit tests (avg/min/max, multi-city, rounding)
 │   ├── test_gbfs_poller_service.py     ← v3.1.0 poller: FastAPI service contract tests
+│   ├── test_availability_calibration.py ← availability calibration: outcome flags, coverage guard, thresholds, drain rates, end-to-end build_tables
 │   └── test_cost_audit.py              ← cost-audit: thresholds, plain-English alert wording, mocked checks, handler
 │
 ├── cost-audit/                         ← v4.4.0 daily read-only cost audit (private Cloud Run service, Scheduler 09:00 UTC)
@@ -217,6 +220,8 @@ bike-demand-ml-system/
 │   ├── dataflow_job.py                 ← legacy: Apache Beam Pub/Sub → 5-min FixedWindows → BigQuery (retained intact)
 │   ├── gbfs_poller_service.py          ← v3.1.0 Cloud Run service: poll GBFS feeds → 5-min window agg → BigQuery free batch load (zero-cost replacement for Dataflow path)
 │   ├── window_agg.py                   ← v3.1.0 pure-Python helper: group GBFS snapshots by (city, station) → avg/min/max bike counts per window
+│   ├── availability_calibration.py     ← pure-pandas measurement: 30-minute empty outcomes, covered-day guard, Few / Plenty thresholds, busy hours, drain rates
+│   ├── run_availability_calibration.py ← weekly job: reads 7 days of station_snapshots, build_tables, replaces availability_thresholds + station_drain_rates (`--dry-run` writes nothing)
 │   ├── retrain_job.py                  ← Vertex AI entry point: 6-combo sweep → MLflow → RMSE gate → Model Registry
 │   └── vertex_trigger.py               ← Cloud Run HTTP handler: POST /trigger → submit CustomJob async
 │
@@ -437,6 +442,22 @@ gcloud dataflow jobs cancel <job-id> --region us-central1
 
 ---
 
+### 📊 Option 6 — Weekly availability calibration (BigQuery)
+
+Measures "Few / Plenty" bike-count thresholds and per-station drain rates from the last 7 days of `station_snapshots` and replaces two BigQuery tables (`availability_thresholds`, `station_drain_rates`). Needs Google Cloud credentials with BigQuery access (no key in the repo).
+
+```bash
+# Preview: prints scan bytes and row counts, writes nothing
+python -m pipeline.run_availability_calibration --dry-run
+
+# Real run (scheduled Mondays 03:00 UTC by GitHub Actions); trigger manually with:
+gh workflow run availability-calibration.yml
+```
+
+> Cities with fewer than 3 well-covered days (and Paris and Seoul, which have no live feed) get a `source = "rule"` row with NULL thresholds; the dashboard computes its rule live. Reads one 7-day slice of five columns per run, far under the 1 TB/month free query tier.
+
+---
+
 ## 🧪 Tests
 
 ```bash
@@ -447,7 +468,7 @@ python models/train.py
 pytest tests/
 ```
 
-The suite has ten modules (113 tests) across three tiers — 50 for the ML inference API, data fetchers and the feature-importance export, and 63 for the `cost-audit` service:
+The suite has eleven modules (125 tests) across three tiers — 62 for the ML inference API, data fetchers, the feature-importance export and the availability calibration, and 63 for the `cost-audit` service:
 
 | Module | Type | What it covers |
 |---|---|---|
@@ -459,6 +480,7 @@ The suite has ten modules (113 tests) across three tiers — 50 for the ML infer
 | `tests/test_pipeline.py` | Unit + Pipeline | Legacy Dataflow path: GBFS/TFL snapshot schema, ParseMessage DoFn, DirectRunner end-to-end; auto-skipped unless `requirements-pipeline.txt` is installed |
 | `tests/test_window_agg.py` | Unit | v3.1.0 poller: 5-minute window aggregator — empty input, single snapshot degenerate stats, multi-snapshot avg/min/max, multi-city/station keying, 2-decimal rounding parity with the Dataflow path |
 | `tests/test_gbfs_poller_service.py` | Unit | v3.1.0 poller: FastAPI service contract — health endpoint, poller trigger response shape |
+| `tests/test_availability_calibration.py` | Unit | Weekly availability calibration (12 tests, pure pandas, no BigQuery): empty-within-30-minutes flag and gap handling, covered-day guard, threshold clamping and measurement, busy hours, drain rates, and `build_tables` end to end from raw snapshots (measured vs rule rows, duplicates ignored) |
 | `tests/test_export_feature_importance.py` | Unit | Feature-importance export for the Shiny dashboard: one-hot columns folded back to their source feature, output ordering |
 | `tests/test_cost_audit.py` | Unit + Integration | `cost-audit` service: `evaluate_thresholds` (21 tests across 12 check domains, incl. Cloud Run memory errors, GBFS poller runaway/stale feed and failed checks), `format_alert_message` + `send_alert` + plain-English wording and urgency tags for every alert type (27 tests), 9 resource-reading functions with mocked GCP clients (13 tests), `audit()` HTTP handler integration (2 tests — healthy silent, tripped Slack call) |
 
@@ -474,7 +496,7 @@ pip install -r requirements-pipeline.txt
 pytest tests/test_pipeline.py -v
 ```
 
-CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR → push to Artifact Registry and redeploy Cloud Run, plus **RMSE accuracy gates** (parallel to pytest, push to `main` only) and a runner pin guard. Pushes that change only Markdown or `docs/` skip CI (`paths-ignore`).
+CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR → push to Artifact Registry and redeploy Cloud Run, plus **RMSE accuracy gates** (parallel to pytest, push to `main` only) and a runner pin guard. Pushes that change only Markdown or `docs/` skip CI (`paths-ignore`). The weekly availability calibration runs in its own workflow, not in CI.
 
 ---
 
@@ -803,6 +825,14 @@ A daily read-only audit that catches resource accumulation (registry bloat, forg
 - [x] NYC investigated before resetting its CI limit (500 → 750): ridership growth the forest cannot extrapolate plus a source-data gap, not a pipeline fault
 - [x] Six trend-handling approaches tested on all cities; monthly retraining is the only one that helps or holds everywhere → drift detection + retraining policy scheduled for v4.7.0
 - [x] Models retrained (37.5 MB compressed for six, all within the size gate); `reports/feature_importance.csv` regenerated
+
+### Availability Calibration — Weekly Job 🔄 Written, cloud run to be verified (2026-12-03)
+
+- [x] `pipeline/availability_calibration.py` — pure-pandas measurement: "empties within 30 min" outcome (gaps never bridged), ≥ 3 covered local days guard, Few / Plenty thresholds split by busy and normal hours, per-station hourly drain rates
+- [x] `pipeline/run_availability_calibration.py` — `build_tables` (per-city, duplicates dropped, rule rows for unmeasured cities incl. Paris and Seoul) and a BigQuery job with `--dry-run`
+- [x] `.github/workflows/availability-calibration.yml` — Mondays 03:00 UTC + manual trigger; `ubuntu-26.04`, pinned actions
+- [x] `tests/test_availability_calibration.py` — 12 tests; full suite 125 passing
+- [ ] First dry run and first scheduled/manual workflow run against BigQuery, then verify the two tables' row counts
 
 ### Phase 7 — Automated Test Suite ✅ Done (2026-05-18)
 

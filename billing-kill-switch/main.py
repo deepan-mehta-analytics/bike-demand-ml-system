@@ -6,18 +6,21 @@
 # cost >= budget, it unlinks the billing account from EVERY project attached
 # to that billing account — protecting any current or future GCP repo.
 #
-# Deploy:
+# Deploy (runs as its own service account; private, Pub/Sub push only):
 #   gcloud run deploy billing-kill-switch --source billing-kill-switch \
-#     --region europe-west1 --function stop_billing
+#     --region europe-west1 --function stop_billing --no-allow-unauthenticated \
+#     --service-account billing-kill-switch-sa@<project>.iam.gserviceaccount.com
 #
 # Required env var:
-#   BILLING_ACCOUNT_ID — the billing account ID (e.g. 015DB7-CE9C3D-2F5093)
+#   BILLING_ACCOUNT_ID — the billing account ID (format XXXXXX-XXXXXX-XXXXXX)
 #   Set via: gcloud run services update billing-kill-switch \
-#     --update-env-vars BILLING_ACCOUNT_ID=015DB7-CE9C3D-2F5093 --region europe-west1
+#     --update-env-vars BILLING_ACCOUNT_ID=<id> --region europe-west1
 #
-# Required IAM on the billing account (for the Compute Engine default SA):
-#   roles/billing.viewer         — list all projects on the billing account
-#   roles/billing.projectManager — call updateBillingInfo to unlink each project
+# Least-privilege IAM for billing-kill-switch-sa (and nothing else):
+#   roles/billing.viewer         — on the billing account: list its projects
+#   roles/billing.projectManager — on each linked project: unlink its billing
+# The Pub/Sub push subscription signs in as a separate invoker-only account
+# (roles/run.invoker on this service only), so no other workload can call it.
 #
 # Why each request MUST return 2xx: the previous version returned None, so the
 # Flask layer raised (HTTP 500) on every call; Pub/Sub never got its ack and
@@ -60,7 +63,7 @@ def stop_billing(request):                                     # functions-frame
         return ("", 204)                                       # ack and keep billing ON
 
     # ── Validate the billing account env var is set ────────────────────────
-    billing_account_id = os.environ.get("BILLING_ACCOUNT_ID", "").strip()  # e.g. "015DB7-CE9C3D-2F5093"
+    billing_account_id = os.environ.get("BILLING_ACCOUNT_ID", "").strip()  # format XXXXXX-XXXXXX-XXXXXX
     if not billing_account_id:                                 # missing env var = cannot enumerate projects
         print("ERROR: BILLING_ACCOUNT_ID env var not set — cannot enumerate projects to disable")
         return ("", 204)                                       # ack so Pub/Sub doesn't retry forever
@@ -78,6 +81,7 @@ def stop_billing(request):                                     # functions-frame
 
     # ── Enumerate every project on the billing account (handles pagination) ─
     disabled = []                                              # collect names of projects we act on
+    failed = []                                                # projects whose unlink call failed
     page_token = None                                          # start with no pagination token
     while True:                                                # loop until all pages are consumed
         kwargs = {"name": billing_account_name}                # base request params
@@ -97,11 +101,15 @@ def stop_billing(request):                                     # functions-frame
                 print(f"DRY_RUN: would disable billing for {project_name}")
                 disabled.append(project_name)                  # still record so the summary is useful
             else:                                              # live mode: unlink billing for real
-                billing.projects().updateBillingInfo(          # PATCH billing info for this project
-                    name=project_name,                         # target project resource name
-                    body={"billingAccountName": ""},           # empty string = unlink = billing OFF
-                ).execute()                                    # execute the disable call
-                disabled.append(project_name)                  # record for the audit log
+                try:                                           # one failure must not stop the rest or return 500
+                    billing.projects().updateBillingInfo(      # PATCH billing info for this project
+                        name=project_name,                     # target project resource name
+                        body={"billingAccountName": ""},       # empty string = unlink = billing OFF
+                    ).execute()                                # execute the disable call
+                    disabled.append(project_name)              # record for the audit log
+                except Exception as exc:                       # IAM gap, API error or network failure
+                    print(f"ERROR disabling billing for {project_name}: {exc}")  # log it and carry on
+                    failed.append(project_name)                # record so the summary names it
 
         page_token = response.get("nextPageToken")             # None when this is the last page
         if not page_token:                                     # no more pages — exit loop
@@ -113,5 +121,6 @@ def stop_billing(request):                                     # functions-frame
         f"[{mode}] Kill switch fired: cost={cost} >= limit={limit}. "
         f"{'Would disable' if dry_run else 'Disabled'} billing for "
         f"{len(disabled)} project(s): {disabled}"
+        + (f"; FAILED for {len(failed)}: {failed}" if failed else "")  # name any failures explicitly
     )
     return ("", 204)                                           # ack the Pub/Sub message

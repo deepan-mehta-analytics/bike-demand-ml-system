@@ -100,10 +100,12 @@ jobs:
             --platform managed \
             --region us-central1 \
             --allow-unauthenticated \
+            --service-account bike-demand-api-sa@bike-demand-ml-system.iam.gserviceaccount.com \
             --memory 512Mi \
             --port 8000 \
             --project bike-demand-ml-system
-        # redeploy Cloud Run service with the freshly built image on every merge to main
+        # redeploy Cloud Run service with the freshly built image on every merge to main;
+        # the public API runs as bike-demand-api-sa, which holds no roles (it calls no GCP APIs)
 
   # Job 6: RMSE accuracy gates
   # Trains a fresh RF per city from committed processed CSVs; asserts RMSE < threshold.

@@ -17,4 +17,4 @@ ${log.extracted_label.summary}
 
 ### About this email
 
-A check runs every day at 09:00 UTC (14:30 IST) and emails only when it finds something that could cost money or break the dashboard. Even without this email, the ₹850 monthly budget emails you at 50 / 90 / 100% and cuts billing automatically at 100%.
+A check runs every day at 09:00 UTC (14:30 IST) and emails only when it finds something that could cost money or break the dashboard. Even without this email, the ₹1000 monthly budget emails you at 50 / 90 / 100% and cuts billing automatically at 100%.

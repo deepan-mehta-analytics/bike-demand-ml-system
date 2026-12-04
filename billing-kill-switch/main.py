@@ -9,7 +9,11 @@
 # Deploy (runs as its own service account; private, Pub/Sub push only):
 #   gcloud run deploy billing-kill-switch --source billing-kill-switch \
 #     --region europe-west1 --function stop_billing --no-allow-unauthenticated \
-#     --service-account billing-kill-switch-sa@<project>.iam.gserviceaccount.com
+#     --service-account billing-kill-switch-sa@<project>.iam.gserviceaccount.com \
+#     --build-service-account projects/<project>/serviceAccounts/cloud-build-sa@<project>.iam.gserviceaccount.com
+# (the build runs as cloud-build-sa: log writer, source-bucket reader and
+#  cloud-run-source-deploy registry writer only; the default compute account
+#  holds no roles, so omitting the flag makes the build fail)
 #
 # Required env var:
 #   BILLING_ACCOUNT_ID — the billing account ID (format XXXXXX-XXXXXX-XXXXXX)

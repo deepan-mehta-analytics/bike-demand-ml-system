@@ -114,4 +114,4 @@ data/raw/
 - All normalisation to Seoul schema happens in `data/prepare_city_data.py`
 - Normalised outputs land in `data/processed/`
 - **Gitignored raw downloads** (large, regenerable): `dc/trips/`, `chicago/trips/`, and `paris/[0-9]{4}*.csv` + `paris/comptage*.csv` patterns
-- **Tracked intermediate CSVs** (small, deterministic outputs of fetch scripts): every `<city>_trips_hourly.csv`, `<city>_weather.csv`, `<city>_joined.csv` is committed for reproducibility — same pattern across DC, Paris, and Chicago
+- **Tracked intermediate CSVs** (small, deterministic outputs of fetch scripts): every `<city>_trips_hourly.csv`, `<city>_weather.csv`, `<city>_joined.csv` is committed for reproducibility — same pattern across Seoul, NYC, DC, Paris and Chicago (London's single Kaggle file is committed as-is)

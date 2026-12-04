@@ -2,9 +2,9 @@
 
 ## ⚡ Quick Summary
 
-This project started as the **Python ML backend** for a companion R Shiny capstone dashboard — a FastAPI service wrapping a Seoul Random Forest model. It didn't stop there. Across six shipped versions it grew into a multi-city ML platform: managed retraining on Vertex AI, MLflow experiment tracking, a GCS-backed model registry with RMSE promotion gates, a live GBFS station data pipeline, and a CI-enforced accuracy test suite. The origin is still visible in the architecture; the engineering layers built on top are the portfolio signal.
+This project started as the **Python ML backend** for a companion R Shiny capstone dashboard — a FastAPI service wrapping a Seoul Random Forest model. It didn't stop there. Across fifteen releases (v1.0.0 → v4.6.0) it grew into a multi-city ML platform: managed retraining on Vertex AI, MLflow experiment tracking, a GCS-backed model registry with RMSE promotion gates, a live GBFS station data pipeline, and a CI-enforced accuracy test suite. The origin is still visible in the architecture; the engineering layers built on top are the portfolio signal.
 
-**What it became — across six shipped versions**
+**What it became — across fifteen releases**
 
 - **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
 - **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*

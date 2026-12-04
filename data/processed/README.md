@@ -1,6 +1,6 @@
 # Processed Data
 
-Seoul-schema CSVs ready for `models/train.py`, plus two legacy files from the original R Shiny v1.0 pipeline. All files here are generated outputs — do not edit directly.
+Seoul-schema CSVs ready for `models/train.py`, plus two legacy files from the original R Shiny v1.0 pipeline. The six city files are generated outputs — do not edit them by hand.
 
 ---
 
@@ -38,13 +38,13 @@ These files were produced during the original R-based Seoul analysis and are ret
 | File | Shape | Description |
 |---|---|---|
 | `clean_bike_data.csv` | 8,465 × 18 | Seoul data after cleaning + one-hot encoding (lowercase columns, `season_spring/summer/autumn/winter` flags) — output of the original R pre-processing notebook |
-| `model.csv` | 33 × 2 | Linear regression coefficients (`Variable`, `Coef`) from the R Shiny v1.0 local model; consumed by the Shiny app when `USE_FASTAPI=false` |
+| `model.csv` | 33 × 2 | IBM-provided linear-model coefficients (`Variable`, `Coef`) for the capstone Shiny app; the Shiny repo keeps its own copy and uses it when `USE_FASTAPI=false` or the API is unreachable |
 
 ---
 
 ## Notes
 
-- Generated files — do not edit manually
+- City files are generated — do not edit them by hand; `model.csv` is supplied by IBM
 - Regenerate by running the relevant fetch/prepare script (see table above)
 - Training commands:
   ```

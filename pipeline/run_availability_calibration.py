@@ -111,7 +111,7 @@ def main(dry_run: bool) -> None:
     # ── Read ────────────────────────────────────────────────────
     client = bigquery.Client(project=PROJECT)                  # credentials come from the environment
     scan = client.query(SNAPSHOT_QUERY, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False))  # estimate only, nothing runs
-    print(f"Query would scan {scan.total_bytes_processed} bytes")  # bytes billed against the free monthly terabyte
+    print(f"Query would scan {scan.total_bytes_processed} bytes")  # bytes a real run would scan (a dry run bills nothing; real runs count against the free monthly terabyte)
     snapshots = client.query(SNAPSHOT_QUERY).to_dataframe()    # run the real read
     print(f"Read {len(snapshots)} snapshot rows")              # input size
 

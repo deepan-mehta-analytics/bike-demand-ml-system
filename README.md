@@ -9,7 +9,7 @@ This project started as the **Python ML backend** for a companion R Shiny capsto
 - **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
 - **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*
 - **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,637.84 on a true time-ordered hold-out since v4.5.2); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
-- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables for the Shiny dashboard's "Few / Plenty" filters. Written and unit-tested; cloud run still to be verified.
+- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables that drive the Shiny dashboard's Few bikes / Some / Plenty station filter and its Operator outlook (Empty soon / Balanced / Full soon in 30 minutes). Verified on BigQuery 2026-12-03: 10.8 M snapshot rows read, 4 cities measured, 150,770 station-hour drain rates written *(v4.6.0)*.
 - **CI-enforced accuracy gates** — 125-test pytest suite (62 ML inference + data + availability calibration + 63 cost-audit): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
 
 **Engineering choices that signal the skills**
@@ -51,6 +51,7 @@ Four decisions in the version history show judgment beyond "make it work":
 [![Status](https://img.shields.io/badge/v4.5.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.0)
 [![Status](https://img.shields.io/badge/v4.5.1-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.1)
 [![Status](https://img.shields.io/badge/v4.5.2-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.2)
+[![Status](https://img.shields.io/badge/v4.6.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.6.0)
 [![Cloud Run](https://img.shields.io/badge/Cloud_Run-Live-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app)
 [![GBFS Poller](https://img.shields.io/badge/GBFS_Poller-Live-brightgreen?style=for-the-badge&logo=googlecloud&logoColor=white)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
 [![Prometheus](https://img.shields.io/badge/Prometheus-metrics-orange?style=for-the-badge&logo=prometheus&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app/metrics)
@@ -91,8 +92,8 @@ It implements:
 | Experiment Tracking | MLflow *(v4.0.0)* | GCS-backed run tracking, model registry, RMSE gate *(paused since June 2026)* |
 | ML Platform | Vertex AI *(v4.0.0)* | Managed CustomJob for the weekly hyperparameter sweep *(paused since June 2026; zero-cost hold)* |
 | Serving | GCP Cloud Run | `bike-demand-api` (512 MiB), `gbfs-poller`, `cost-audit`, `billing-kill-switch` |
-| Data Warehouse | BigQuery | `station_snapshots` live station table (free load jobs) + billing export for cost checks |
-| Scheduling | Cloud Scheduler | GBFS poller every 5 min; cost audit daily 09:00 UTC (OIDC) |
+| Data Warehouse | BigQuery | `station_snapshots` live station table (free load jobs), `availability_thresholds` + `station_drain_rates` (weekly calibration, v4.6.0) and the billing export for cost checks |
+| Scheduling | Cloud Scheduler · GitHub Actions | GBFS poller every 5 min; cost audit daily 09:00 UTC (OIDC); availability calibration Mondays 03:00 UTC (GitHub Actions) |
 | Alerting | Slack webhook (Secret Manager) + Cloud Monitoring | Daily cost-audit alerts in a private Slack channel and a log-based email alert policy |
 | Streaming (legacy) | Pub/Sub + Apache Beam on Dataflow *(v3.0.0)* | Original live-station path, superseded by the Cloud Run poller in v3.1.0; code kept runnable |
 
@@ -454,7 +455,7 @@ python -m pipeline.run_availability_calibration --dry-run
 gh workflow run availability-calibration.yml
 ```
 
-> Cities with fewer than 3 well-covered days (and Paris and Seoul, which have no live feed) get a `source = "rule"` row with NULL thresholds; the dashboard computes its rule live. Reads one 7-day slice of five columns per run, far under the 1 TB/month free query tier.
+> Cities with fewer than 3 well-covered days (and Paris and Seoul, which have no live feed) get a `source = "rule"` row with NULL thresholds; the dashboard computes its rule live. Each run replaces both tables, so a week without poller data quietly turns a city back into a rule row and removes its drain rates; the dashboard then falls back to its capacity rule and the city forecast. Reads one 7-day slice of five columns per run (~644 MB on 2026-12-03, ~2.6 GB a month), far under the 1 TB/month free query tier.
 
 ---
 
@@ -685,6 +686,7 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 - ~~"Chronological" split was not time-ordered for five cities~~ — five CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the hold-out was days 25–31 of every month and published RMSEs were 3–41% optimistic. **v4.5.2:** `chronological_split` sorts by time first, guarded by two tests; honest RMSEs published ✅
 - **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
 - **NYC source data gap** — the BigQuery `new_york_citibike` export has no rows for Oct 2016 – Mar 2017, so the model never sees a 2017 winter.
+- **Availability calibration sees only 7 days** — `station_snapshots` keeps 7 days, so thresholds and drain rates are weekly averages that miss one-off events. The first run (5 days of December data) measured red 0 / green 3 bikes in all four polled cities, the lowest values the job allows; the numbers are real and will move as history builds up. Paris and Seoul are not polled and always use the dashboard's capacity rule
 - ~~API instance ran out of memory on every `/predict`~~ — unlimited forests needed 515–766 MiB in a 512 MiB Cloud Run instance, so each request killed the instance and the next one cold-started (3–8 s per city). **v4.5.1:** size-capped forests stored compressed (38 MB on disk for six), verified on Cloud Run with zero memory-limit errors, guarded by a CI size gate ✅
 - No request authentication or rate-limiting on the API. Production option: Google Cloud API Gateway with API keys in front of Cloud Run, plus Cloud Armor rate limiting
 - ~~No structured logging or observability hooks~~ — structured JSON → Cloud Logging + Prometheus `/metrics` shipped in v2.1.0 ✅
@@ -826,13 +828,15 @@ A daily read-only audit that catches resource accumulation (registry bloat, forg
 - [x] Six trend-handling approaches tested on all cities; monthly retraining is the only one that helps or holds everywhere → drift detection + retraining policy scheduled for v4.7.0
 - [x] Models retrained (37.5 MB compressed for six, all within the size gate); `reports/feature_importance.csv` regenerated
 
-### Availability Calibration — Weekly Job 🔄 Written, cloud run to be verified (2026-12-03)
+### v4.6.0 — Station Availability Calibration ✅ Done (2026-12-04)
 
 - [x] `pipeline/availability_calibration.py` — pure-pandas measurement: "empties within 30 min" outcome (gaps never bridged), ≥ 3 covered local days guard, Few / Plenty thresholds split by busy and normal hours, per-station hourly drain rates
 - [x] `pipeline/run_availability_calibration.py` — `build_tables` (per-city, duplicates dropped, rule rows for unmeasured cities incl. Paris and Seoul) and a BigQuery job with `--dry-run`
 - [x] `.github/workflows/availability-calibration.yml` — Mondays 03:00 UTC + manual trigger; `ubuntu-26.04`, pinned actions
 - [x] `tests/test_availability_calibration.py` — 12 tests; full suite 125 passing
-- [ ] First dry run and first scheduled/manual workflow run against BigQuery, then verify the two tables' row counts
+- [x] First manual workflow run against BigQuery (run `47096379196`, 2026-12-03, 11 min 38 s): 10,825,428 snapshot rows read (~644 MB scanned), `availability_thresholds` 6 rows (4 measured: NYC, DC, London, Chicago; Paris and Seoul rule rows), `station_drain_rates` 150,770 rows
+- [x] Consumed by the Shiny dashboard v1.9.0 (Few bikes / Some / Plenty filter; Operator Empty soon / Balanced / Full soon)
+- [x] GCP auth action pinned to a commit SHA in both workflows (security review)
 
 ### Phase 7 — Automated Test Suite ✅ Done (2026-05-18)
 

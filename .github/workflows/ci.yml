@@ -44,7 +44,7 @@ jobs:
     needs: test                                  # only build image if tests pass
     steps:
       - uses: actions/checkout@v6                # check out source
-      - run: docker build -t bike-demand-ml-system:ci .  # build image; trains all 4 city models during build
+      - run: docker build -t bike-demand-ml-system:ci .  # build image; trains all 6 city models during build
 
   # Job 4: Publish to GitHub Container Registry (GHCR)
   # runs only on push to main (not on pull requests)

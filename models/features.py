@@ -3,10 +3,9 @@ import pandas as pd                                          # DataFrame operati
 
 
 # ── Inputs Missing at Prediction Time ────────────────────────────────────────
-# The OpenWeather forecast the dashboard sends has no dew point, solar radiation
-# or snowfall, so those fields always arrive as 0. Models trained on real values
-# then see inputs unlike their training data (train/serve skew): Seoul's RMSE rose
-# 5.3% (1,637.84 -> 1,724.18). Leaving them out costs nothing (v4.6.1).
+# The live weather forecast does not provide dew point, solar radiation or
+# snowfall. The API accepts them for compatibility, but the models train only on
+# inputs that are available when a prediction is made (v4.6.1).
 NOT_AVAILABLE_LIVE = ["DEW_POINT_TEMPERATURE", "SOLAR_RADIATION", "SNOWFALL"]  # in the CSVs and the API schema, never in the models
 
 

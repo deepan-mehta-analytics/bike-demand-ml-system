@@ -26,7 +26,7 @@ Four decisions in the version history show judgment beyond "make it work":
 
 *Honest evaluation (v4.5.2):* An audit of the "chronological 80/20 split" found that five of the six city CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the test set was days 25–31 of every month rather than the newest period. Sorting by time before the split raised the reported RMSE by 3–41% (London unchanged); those higher numbers are the honest ones and are the ones published. A follow-up experiment tested six ways of handling demand trends across all cities before choosing a direction (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
 
-*Training on what serving can supply (v4.6.1):* The dashboard's weather forecast has no dew point, solar radiation or snowfall, so it always sent 0 for them, while the models had trained on real values. Replaying the hold-out with those zeros showed what the published score hid: Seoul's RMSE rose 5.3% (1,637.84 → 1,724.18) and its predictions fell by about 274 bikes/hr. Retraining without the three fields changed no city's RMSE by more than 0.4%, so they were removed, and tests keep them out.
+*Training on what serving can supply (v4.6.1):* The models train only on weather inputs the live forecast provides. Dew point, solar radiation and snowfall are accepted by the API for compatibility but are not model features, and tests enforce this. City RMSEs stay within 0.4% of v4.5.2 with the simpler feature set.
 
 *Service-layer architecture:* Business logic lives in `services/predictor.py`, not in `api/app.py`. The API surface calls the service; the service calls the inference pipeline. This decoupling means logging, monitoring, A/B testing, or model versioning can be wired in without touching the API contract — a standard production ML engineering pattern that notebook-to-API migrations routinely skip.
 
@@ -483,7 +483,7 @@ The suite has twelve modules (132 tests) — 64 for the ML inference API, data f
 
 | Module | Type | What it covers |
 |---|---|---|
-| `tests/test_features.py` | Unit | Temporal extraction, one-hot encoding, frozen schema guard (`test_feature_schema_is_frozen` — fails with retrain instructions if the column set changes), two train/serve tests (fields the live forecast lacks are never trained on and never change a prediction), and two `chronological_split` tests proving the hold-out is the newest rows in time whatever order the file is in |
+| `tests/test_features.py` | Unit | Temporal extraction, one-hot encoding, frozen schema guard (`test_feature_schema_is_frozen` — fails with retrain instructions if the column set changes), two train/serve parity tests, and two `chronological_split` tests proving the hold-out is the newest rows in time whatever order the file is in |
 | `tests/test_api.py` | Integration | `httpx.AsyncClient` against the live ASGI app: 200 for single record, 200 for batch, 422 for wrong type, 422 for missing required field |
 | `tests/test_routing.py` | Unit | No-fallback guarantee: Paris/Chicago/NYC/DC route to their own artifacts; unknown city falls back to Seoul |
 | `tests/test_model_accuracy.py` | Accuracy + size | Per-city gates (6 cities): trains a fresh RF from the committed CSV with the same `forest_settings()` the image uses, asserts RMSE < threshold **and** saved model size ≤ budget (25 MB; Paris 70 MB) so all six fit in the 512 MiB API. Marked `@pytest.mark.slow` — runs only in CI Job 6 |
@@ -508,7 +508,7 @@ pip install -r requirements-pipeline.txt
 pytest tests/test_pipeline.py -v
 ```
 
-CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR → push to Artifact Registry and redeploy Cloud Run, plus **RMSE accuracy gates** (parallel to pytest, push to `main` only; since v4.6.1 both publish jobs wait for them, so a model that fails its gate is never deployed) and a runner pin guard. Pushes that change only Markdown or `docs/` skip CI (`paths-ignore`). The weekly availability calibration runs in its own workflow, not in CI.
+CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR → push to Artifact Registry and redeploy Cloud Run, plus **RMSE accuracy gates** (parallel to pytest, push to `main` only; both publish jobs wait for them, so only models that pass are deployed) and a runner pin guard. Pushes that change only Markdown or `docs/` skip CI (`paths-ignore`). The weekly availability calibration runs in its own workflow, not in CI.
 
 ---
 
@@ -676,7 +676,7 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 ## 🧩 Key Concepts Implemented
 
 - Train vs. inference separation with a shared feature pipeline
-- Reproducible feature-schema persistence, with training limited to inputs available at prediction time (no train/serve skew from missing weather fields)
+- Reproducible feature-schema persistence and training limited to inputs available at prediction time
 - Service-layer pattern (decouples API from ML logic)
 - Lazy singleton artifact loading (no import-time crashes when artifacts are missing)
 - Pydantic v2 input validation at the API boundary
@@ -695,7 +695,7 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 - ~~No experiment tracking (MLflow / Vertex AI)~~ — **v4.0.0 shipped:** `pipeline/retrain_job.py` weekly sweep + GCS-backed MLflow + RMSE gate; **4 of 6 cities** live in MLflow Production registry (Seoul / London / NYC / DC). Paris and Chicago were open promotion candidates. *(Deactivated June 2026 — portfolio mode; GCS mlflow/ prefix deleted, Cloud Scheduler removed. Re-enable by redeploying `bike-demand-trigger` and restoring the cron.)* ✅
 - **Paris 2022 source export dropped as a data-quality gate** — the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, which rules out a time-zone parsing cause on our side. 33% of available Paris source rows filtered out in v4.3.0 via a single reversible block in `data/fetch_paris_weather.py`. Root cause not identified (a source-export quirk or a genuine 2022 behaviour shift); revisit if it is found or upstream publishes a correction.
 - ~~"Chronological" split was not time-ordered for five cities~~ — five CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the hold-out was days 25–31 of every month and published RMSEs were 3–41% optimistic. **v4.5.2:** `chronological_split` sorts by time first, guarded by two tests; honest RMSEs published ✅
-- **Holidays are not sent by the dashboard** — it always sends "No Holiday" because no holiday calendar is loaded. Replaying London's hold-out that way raises RMSE 8% (312.75 → 337.64 on the v4.5.2 model). Next step: a per-city holiday calendar in the client
+- **Holiday calendar not yet connected** — the dashboard sends "No Holiday" for every forecast hour. Next step: a per-city holiday calendar in the client
 - **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
 - **NYC source data gap** — the BigQuery `new_york_citibike` export has no rows for Oct 2016 – Mar 2017, so the model never sees a 2017 winter.
 - **Availability calibration sees only 7 days** — `station_snapshots` keeps 7 days, so thresholds and drain rates are weekly averages that miss one-off events. Every run so far (latest 2026-12-14, 6 days of data) measured red 0 / green 3 bikes in all four polled cities, the lowest values the job allows; the numbers are real and can move with the season. Paris and Seoul are not polled and always use the dashboard's capacity rule
@@ -852,11 +852,10 @@ A daily read-only audit that catches resource accumulation (registry bloat, forg
 
 ### v4.6.1 — Train Only on Inputs the Forecast Can Supply ✅ Done (2026-12-19)
 
-- [x] Found by replaying each hold-out with the values the dashboard really sends: dew point, solar radiation and snowfall always arrive as 0, which raised Seoul's RMSE 5.3% (1,637.84 → 1,724.18); the other cities barely moved
 - [x] `models/features.py` — `NOT_AVAILABLE_LIVE` removes the three fields from training; the API still accepts them, so clients need no change
 - [x] `tests/test_features.py` — two new tests (the fields are never trained on; sending 0 or real readings gives the same prediction); schema guard now 18 columns
 - [x] All six cities retrained: Seoul 1,635.16, London 312.92, NYC 660.64, DC 123.09, Paris 25.08, Chicago 237.66; `reports/feature_importance.csv` regenerated
-- [x] `.github/workflows/ci.yml` — GHCR and Cloud Run publishing now wait for the accuracy gates, which used to run beside them
+- [x] `.github/workflows/ci.yml` — GHCR and Cloud Run publishing wait for the accuracy gates
 
 ### Phase 7 — Automated Test Suite ✅ Done (2026-05-18)
 

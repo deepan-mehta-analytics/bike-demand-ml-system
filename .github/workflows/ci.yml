@@ -52,7 +52,7 @@ jobs:
   publish:
     name: Push to GHCR
     runs-on: ubuntu-26.04        # pinned: trial run 45982327913 green on 26.04 (2026-11-27); never ubuntu-latest (guard job)
-    needs: docker                                # only publish if docker build passes
+    needs: [docker, accuracy]                    # publish only if the image builds AND every city passes its accuracy + size gate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read                             # read repo source
@@ -78,7 +78,7 @@ jobs:
   publish-gar:
     name: Push to GAR + redeploy Cloud Run
     runs-on: ubuntu-26.04        # pinned: trial run 45982327913 green on 26.04 (2026-11-27); never ubuntu-latest (guard job)
-    needs: docker                                # only publish if docker build passes
+    needs: [docker, accuracy]                    # publish only if the image builds AND every city passes its accuracy + size gate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v6                # check out source
@@ -110,6 +110,7 @@ jobs:
   # Job 6: RMSE accuracy gates
   # Trains a fresh RF per city from committed processed CSVs; asserts RMSE < threshold.
   # Runs only on push to main (not PRs); parallel to the test job (both need only lint).
+  # Both publish jobs need this one, so a model that fails its gate is never deployed (v4.6.1).
   # No GCP credentials required — pure pandas + sklearn from requirements.txt.
   # Expected wall time: ~5 min (6 RF training runs).
   accuracy:

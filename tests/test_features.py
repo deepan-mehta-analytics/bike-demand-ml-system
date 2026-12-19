@@ -1,8 +1,10 @@
 # ── Imports ───────────────────────────────────────────────────────────────
 import pandas as pd                                           # DataFrame construction for test fixtures
 import pytest                                                 # test framework and fixture decorator
+from sklearn.ensemble import RandomForestRegressor            # tiny forest for the serving-input test
 
-from models.features import create_features, get_feature_target, chronological_split  # functions under test
+from models.features import NOT_AVAILABLE_LIVE, create_features, get_feature_target, chronological_split  # functions under test
+from models.predict import predict                            # serving path, must ignore inputs the model never saw
 
 
 # ── Frozen Feature Schema ─────────────────────────────────────────────────
@@ -10,8 +12,7 @@ from models.features import create_features, get_feature_target, chronological_s
 EXPECTED_COLUMNS = frozenset({                               # canonical column set from create_features + get_feature_target
     # ── Numeric weather features ──────────────────────────
     "HOUR", "TEMPERATURE", "HUMIDITY", "WIND_SPEED",         # core demand signals
-    "VISIBILITY", "DEW_POINT_TEMPERATURE",                   # atmospheric conditions
-    "SOLAR_RADIATION", "RAINFALL", "SNOWFALL",               # precipitation and solar
+    "VISIBILITY", "RAINFALL",                                # atmosphere and rain; dew point, solar and snow left out (v4.6.1)
     # ── Temporal features (derived by create_features) ────
     "year", "month", "day", "dayofweek",                     # date components parsed from DATE column
     # ── One-hot: SEASONS ──────────────────────────────────
@@ -162,6 +163,28 @@ def test_feature_schema_is_frozen(full_schema_df):
         "  - rebuild and push the Vertex AI training container (Dockerfile.training)\n"
         "  - verify RMSE gates still pass: pytest -m slow tests/test_model_accuracy.py"
     )
+
+
+# ── Train/serve input parity ─────────────────────────────────
+
+def test_features_the_forecast_cannot_supply_are_not_trained_on(full_schema_df):
+    """The live weather forecast has no dew point, solar radiation or snowfall, so no model may learn from them."""
+    X, _ = get_feature_target(create_features(full_schema_df))  # training matrix
+    assert set(NOT_AVAILABLE_LIVE) == {"DEW_POINT_TEMPERATURE", "SOLAR_RADIATION", "SNOWFALL"}  # the three the client sends as 0
+    assert not set(NOT_AVAILABLE_LIVE) & set(X.columns)       # none of them reaches the model
+
+
+def test_prediction_ignores_fields_the_forecast_cannot_supply(full_schema_df):
+    """A client sending 0 and a client sending real readings must get the same prediction."""
+    df = full_schema_df.assign(                               # make the unavailable fields predictive in the history
+        SOLAR_RADIATION=range(16), RENTED_BIKE_COUNT=[100 * i for i in range(16)])
+    X, y = get_feature_target(create_features(df))            # training matrix and target
+    model = RandomForestRegressor(n_estimators=3, random_state=0).fit(X, y)  # tiny forest, speed not accuracy
+    record = df.drop(columns="RENTED_BIKE_COUNT").iloc[0].to_dict()  # one request row
+    real = dict(record, SOLAR_RADIATION=3.1, DEW_POINT_TEMPERATURE=18.0, SNOWFALL=2.0)  # full readings
+    zero = dict(record, SOLAR_RADIATION=0.0, DEW_POINT_TEMPERATURE=0.0, SNOWFALL=0.0)   # what the Shiny app sends
+    columns = X.columns.tolist()                              # schema saved at training time
+    assert predict([real], model, columns)[0] == predict([zero], model, columns)[0]  # identical forecast
 
 
 # ── Chronological split ───────────────────────────────────────────────────

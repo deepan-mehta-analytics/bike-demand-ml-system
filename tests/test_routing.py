@@ -29,11 +29,11 @@ _RECORD = {                                                   # one valid record
 # Columns produced by predict.py when processing _RECORD:
 # create_features → drop DATE → get_dummies → reindex(feature_columns)
 # With SEASONS=Summer / HOLIDAY=No Holiday / FUNCTIONING_DAY=Yes, get_dummies
-# produces exactly these 16 columns. The tiny RF is trained on this exact schema.
+# produces these 13 columns plus the three fields the models don't use (v4.6.1),
+# which the reindex drops. The tiny RF is trained on this exact schema.
 _FEATURE_COLUMNS = [                                         # must match get_dummies output for _RECORD
     "HOUR", "TEMPERATURE", "HUMIDITY", "WIND_SPEED",         # numeric weather signals
-    "VISIBILITY", "DEW_POINT_TEMPERATURE",                   # atmospheric conditions
-    "SOLAR_RADIATION", "RAINFALL", "SNOWFALL",               # precipitation and solar
+    "VISIBILITY", "RAINFALL",                                # atmosphere and rain
     "year", "month", "day", "dayofweek",                     # temporal features added by create_features
     "SEASONS_Summer",                                        # only Summer present in _RECORD
     "HOLIDAY_No Holiday",                                    # only No Holiday present in _RECORD
@@ -47,7 +47,7 @@ _FEATURE_COLUMNS = [                                         # must match get_du
 def tiny_rf(tmp_path):
     """Build a minimal real RF + schema pkl in tmp_path for use as a fake artifact dir."""
     rng = np.random.default_rng(0)                           # seeded RNG for reproducibility
-    X = rng.random((20, len(_FEATURE_COLUMNS)))              # 20 synthetic rows × 16 features
+    X = rng.random((20, len(_FEATURE_COLUMNS)))              # 20 synthetic rows × 13 features
     y = rng.random(20) * 500                                 # synthetic demand targets
     model = RandomForestRegressor(n_estimators=3, random_state=0)  # tiny tree count — speed not accuracy
     model.fit(X, y)                                          # fit on synthetic data matching _FEATURE_COLUMNS

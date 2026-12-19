@@ -2,6 +2,14 @@
 import pandas as pd                                          # DataFrame operations and datetime parsing
 
 
+# ── Inputs Missing at Prediction Time ────────────────────────────────────────
+# The OpenWeather forecast the dashboard sends has no dew point, solar radiation
+# or snowfall, so those fields always arrive as 0. Models trained on real values
+# then see inputs unlike their training data (train/serve skew): Seoul's RMSE rose
+# 5.3% (1,637.84 -> 1,724.18). Leaving them out costs nothing (v4.6.1).
+NOT_AVAILABLE_LIVE = ["DEW_POINT_TEMPERATURE", "SOLAR_RADIATION", "SNOWFALL"]  # in the CSVs and the API schema, never in the models
+
+
 # ── Data Loading ────────────────────────────────────────────────────────────
 
 def load_data(path: str) -> pd.DataFrame:
@@ -36,7 +44,7 @@ def get_feature_target(df: pd.DataFrame):
     """Separate the feature matrix X from the target vector y.
 
     Returns:
-        X: DataFrame of one-hot-encoded features (DATE and target column dropped)
+        X: DataFrame of one-hot-encoded features (DATE, target and NOT_AVAILABLE_LIVE dropped)
         y: Series of RENTED_BIKE_COUNT values
 
     The X column list must be persisted at training time and re-applied at
@@ -44,6 +52,7 @@ def get_feature_target(df: pd.DataFrame):
     """
     target = "RENTED_BIKE_COUNT"                             # target column name expected in every city dataset
     X = df.drop(columns=[target, "DATE"])                    # drop target and raw date string from feature matrix
+    X = X.drop(columns=NOT_AVAILABLE_LIVE, errors="ignore")  # train only on inputs the live forecast can supply
     y = df[target]                                           # isolate hourly demand count as the target Series
     X = pd.get_dummies(X)                                    # one-hot encode all remaining categorical columns
     return X, y                                              # return (feature matrix DataFrame, target Series)

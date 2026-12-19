@@ -9,8 +9,8 @@ This project started as the **Python ML backend** for a companion R Shiny capsto
 - **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
 - **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*
 - **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,637.84 on a true time-ordered hold-out since v4.5.2); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
-- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables that drive the Shiny dashboard's Few bikes / Some / Plenty station filter and its Operator outlook (Empty soon / Balanced / Full soon in 30 minutes). Verified on BigQuery 2026-12-03: 10.8 M snapshot rows read, 4 cities measured, 150,770 station-hour drain rates written *(v4.6.0)*.
-- **CI-enforced accuracy gates** — 125-test pytest suite (62 ML inference + data + availability calibration + 63 cost-audit): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
+- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables that drive the Shiny dashboard's Few bikes / Some / Plenty station filter and its Operator outlook (Empty soon / Balanced / Full soon in 30 minutes). Verified on BigQuery 2026-12-03: 10.8 M snapshot rows read, 4 cities measured, 150,770 station-hour drain rates written *(v4.6.0)*. The scheduled runs on 7 and 14 December each read about 12.65 M rows and measured the same 4 cities.
+- **CI-enforced accuracy gates** — 130-test pytest suite (62 ML inference + data + availability calibration, 63 cost-audit, 5 billing kill-switch): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
 
 **Engineering choices that signal the skills**
 
@@ -143,6 +143,8 @@ bike-demand-ml-system/
 ├── docker-compose.yml                  ← local dev orchestration; models baked into image
 ├── .dockerignore                       ← keeps venv/, .git/, caches, .env, models/*.pkl, mlruns/ and data/raw/ out of the build context
 ├── .gitignore
+├── LICENSE                             ← All Rights Reserved (MIT up to v4.5.1)
+├── pytest.ini                          ← pytest settings: import path and the `slow` marker
 │
 ├── .github/
 │   └── workflows/
@@ -201,7 +203,8 @@ bike-demand-ml-system/
 │   ├── test_window_agg.py              ← v3.1.0 poller: 5-min window aggregator unit tests (avg/min/max, multi-city, rounding)
 │   ├── test_gbfs_poller_service.py     ← v3.1.0 poller: FastAPI service contract tests
 │   ├── test_availability_calibration.py ← availability calibration: outcome flags, coverage guard, thresholds, drain rates, end-to-end build_tables
-│   └── test_cost_audit.py              ← cost-audit: thresholds, plain-English alert wording, mocked checks, handler
+│   ├── test_cost_audit.py              ← cost-audit: thresholds, plain-English alert wording, mocked checks, handler
+│   └── test_billing_kill_switch.py     ← billing kill switch: below-budget no-op, per-project errors, dry run, malformed message (fake billing client)
 │
 ├── cost-audit/                         ← v4.4.0 daily read-only cost audit (private Cloud Run service, Scheduler 09:00 UTC)
 │   ├── main.py                         ← HTTP handler: run checks → evaluate → Slack post + one JSON log line for the email alert
@@ -211,6 +214,10 @@ bike-demand-ml-system/
 │   ├── email_alert_template.md         ← documentation text of the Cloud Monitoring email alert policy
 │   ├── Dockerfile                      ← functions-framework image
 │   └── requirements.txt                ← cost-audit-only dependencies
+│
+├── billing-kill-switch/                ← private Cloud Run service: unlinks project billing when the monthly budget reaches 100%
+│   ├── main.py                         ← budget message handler: acts only at or above the budget, one project at a time, `DRY_RUN` support
+│   └── requirements.txt                ← kill-switch-only dependencies
 │
 ├── config/
 │   └── gcp_config.yaml                 ← GCP project, Pub/Sub topic, BigQuery, Dataflow, GBFS city URLs
@@ -455,7 +462,7 @@ python -m pipeline.run_availability_calibration --dry-run
 gh workflow run availability-calibration.yml
 ```
 
-> Cities with fewer than 3 well-covered days (and Paris and Seoul, which have no live feed) get a `source = "rule"` row with NULL thresholds; the dashboard computes its rule live. Each run replaces both tables, so a week without poller data quietly turns a city back into a rule row and removes its drain rates; the dashboard then falls back to its capacity rule and the city forecast. Reads one 7-day slice of five columns per run (~644 MB on 2026-12-03, ~2.6 GB a month), far under the 1 TB/month free query tier.
+> Cities with fewer than 3 well-covered days (and Paris and Seoul, which have no live feed) get a `source = "rule"` row with NULL thresholds; the dashboard computes its rule live. Each run replaces both tables, so a week without poller data quietly turns a city back into a rule row and removes its drain rates; the dashboard then falls back to its capacity rule and the city forecast. Reads one 7-day slice of five columns per run (~644 MB on 2026-12-03, ~837 MB on 2026-12-14; ~3.6 GB a month), far under the 1 TB/month free query tier.
 
 ---
 
@@ -469,7 +476,7 @@ python models/train.py
 pytest tests/
 ```
 
-The suite has eleven modules (125 tests) across three tiers — 62 for the ML inference API, data fetchers, the feature-importance export and the availability calibration, and 63 for the `cost-audit` service:
+The suite has twelve modules (130 tests) — 62 for the ML inference API, data fetchers, the feature-importance export and the availability calibration, 63 for the `cost-audit` service and 5 for the billing kill switch. CI runs 125 of them; the 5 legacy Dataflow tests skip there because `requirements-pipeline.txt` is not installed:
 
 | Module | Type | What it covers |
 |---|---|---|
@@ -484,6 +491,7 @@ The suite has eleven modules (125 tests) across three tiers — 62 for the ML in
 | `tests/test_availability_calibration.py` | Unit | Weekly availability calibration (12 tests, pure pandas, no BigQuery): empty-within-30-minutes flag and gap handling, covered-day guard, threshold clamping and measurement, busy hours, drain rates, and `build_tables` end to end from raw snapshots (measured vs rule rows, duplicates ignored) |
 | `tests/test_export_feature_importance.py` | Unit | Feature-importance export for the Shiny dashboard: one-hot columns folded back to their source feature, output ordering |
 | `tests/test_cost_audit.py` | Unit + Integration | `cost-audit` service: `evaluate_thresholds` (21 tests across 12 check domains, incl. Cloud Run memory errors, GBFS poller runaway/stale feed and failed checks), `format_alert_message` + `send_alert` + plain-English wording and urgency tags for every alert type (27 tests), 9 resource-reading functions with mocked GCP clients (13 tests), `audit()` HTTP handler integration (2 tests — healthy silent, tripped Slack call) |
+| `tests/test_billing_kill_switch.py` | Unit | `billing-kill-switch` service with a fake billing client (5 tests): does nothing below 100% of budget, one failed unlink does not stop the others, already unlinked projects skipped, dry run changes nothing, malformed message acknowledged without a crash |
 
 ```bash
 # Fast suite (schema, API, routing — excludes RMSE gates)
@@ -686,7 +694,7 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 - ~~"Chronological" split was not time-ordered for five cities~~ — five CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the hold-out was days 25–31 of every month and published RMSEs were 3–41% optimistic. **v4.5.2:** `chronological_split` sorts by time first, guarded by two tests; honest RMSEs published ✅
 - **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
 - **NYC source data gap** — the BigQuery `new_york_citibike` export has no rows for Oct 2016 – Mar 2017, so the model never sees a 2017 winter.
-- **Availability calibration sees only 7 days** — `station_snapshots` keeps 7 days, so thresholds and drain rates are weekly averages that miss one-off events. The first run (5 days of December data) measured red 0 / green 3 bikes in all four polled cities, the lowest values the job allows; the numbers are real and will move as history builds up. Paris and Seoul are not polled and always use the dashboard's capacity rule
+- **Availability calibration sees only 7 days** — `station_snapshots` keeps 7 days, so thresholds and drain rates are weekly averages that miss one-off events. Every run so far (latest 2026-12-14, 6 days of data) measured red 0 / green 3 bikes in all four polled cities, the lowest values the job allows; the numbers are real and can move with the season. Paris and Seoul are not polled and always use the dashboard's capacity rule
 - ~~API instance ran out of memory on every `/predict`~~ — unlimited forests needed 515–766 MiB in a 512 MiB Cloud Run instance, so each request killed the instance and the next one cold-started (3–8 s per city). **v4.5.1:** size-capped forests stored compressed (38 MB on disk for six), verified on Cloud Run with zero memory-limit errors, guarded by a CI size gate ✅
 - No request authentication or rate-limiting on the API. Production option: Google Cloud API Gateway with API keys in front of Cloud Run, plus Cloud Armor rate limiting
 - ~~No structured logging or observability hooks~~ — structured JSON → Cloud Logging + Prometheus `/metrics` shipped in v2.1.0 ✅

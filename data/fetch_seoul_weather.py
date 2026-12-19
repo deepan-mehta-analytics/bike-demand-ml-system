@@ -8,7 +8,7 @@ History) dataset joined with Open-Meteo historical weather.
 Prerequisites:
   1. Download annual ZIP attachments from OA-15182:
        https://data.seoul.go.kr/dataList/OA-15182/F/1/datasetView.do
-     Recommended: 2022 + 2023 + 2024 (3 post-COVID, full-year datasets).
+     Recommended: 2022 + 2023 + 2024 + 2025 (4 post-COVID, full-year datasets).
      No API key required. Direct download from the portal.
   2. Extract the CSVs from each ZIP and place ALL of them into:
        data/raw/seoul/
@@ -29,7 +29,7 @@ Output files:
 Then train:
   python -m models.train --city seoul --data data/processed/seoul_bike_sharing.csv
 
-Notes on schema choices (see spec sections 7.6 and 7.8):
+Notes on schema choices:
   - SOLAR_RADIATION: Open-Meteo returns shortwave_radiation in W/m^2; this
     script multiplies by 0.0036 to convert to MJ/m^2 to match the original
     UCI Seoul scale before writing seoul_weather.csv.
@@ -95,7 +95,7 @@ PARAMS = {                                                             # request
     "wind_speed_unit": "ms",                                           # return wind in m/s (Seoul schema units)
 }
 
-# ── Constants applied at fetch time (see spec sections 7.6 and 7.8) ──────────
+# ── Constants applied at fetch time ──────────────────────────────────────────
 _SOLAR_W_TO_MJ = 0.0036                                                # W/m^2 × 0.0036 → MJ/m^2 (UCI Seoul scale)
 _VISIBILITY_DEFAULT = 2000                                             # Open-Meteo has no visibility variable; constant per spec
 
@@ -208,7 +208,7 @@ def load_and_aggregate_trips() -> pd.DataFrame:
     per_year = [_aggregate_one_year(Path(p)) for p in csv_paths]      # aggregate one file at a time (bounded memory)
 
     if TRIPS_CSV.exists():                                             # intermediate exists — may have prior years to preserve
-        existing       = pd.read_csv(TRIPS_CSV)                       # load committed 2022-2024 intermediate
+        existing       = pd.read_csv(TRIPS_CSV)                       # load the committed intermediate
         new_dates      = set(pd.concat(per_year, ignore_index=True)["DATE"].unique())   # dates from new source CSVs
         existing_dates = set(existing["DATE"].unique())                # dates already in intermediate
         if not new_dates.issubset(existing_dates):                     # new dates not yet present — safe to union
@@ -256,7 +256,7 @@ def fetch_weather() -> pd.DataFrame:
     df["HOUR"] = df["time"].dt.hour                                    # integer hour 0-23
     df = df.drop(columns=["time"])                                     # remove raw datetime column
 
-    # Apply Seoul-specific transforms before writing — see spec sections 7.6 and 7.8.
+    # Apply Seoul-specific transforms before writing (see the schema notes above).
     df["SOLAR_RADIATION"] = (df["shortwave_radiation"] * _SOLAR_W_TO_MJ).round(2)   # W/m^2 → MJ/m^2 (UCI scale)
     df = df.drop(columns=["shortwave_radiation"])                                   # original column no longer needed
     df["VISIBILITY"] = _VISIBILITY_DEFAULT                                          # constant 2000 (Open-Meteo has no equivalent)

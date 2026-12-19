@@ -4,9 +4,8 @@
 # Cloud Run service that polls GBFS endpoints every 5 minutes (triggered by
 # Cloud Scheduler) and writes aggregated 5-min window snapshots to BigQuery.
 #
-# Replaces the paused Dataflow streaming path with a free-tier-safe Cloud Run
-# + Scheduler + BQ load-job architecture. See spec:
-# bike-demand-prediction/docs/superpowers/specs/2026-05-24-dashboard-truth-and-freshness-design.md
+# Replaces the legacy Dataflow streaming path with a free-tier-safe Cloud Run
+# + Scheduler + BQ load-job architecture (README, Phase 8).
 #
 # Deploy command:
 #   gcloud run deploy gbfs-poller \
@@ -14,7 +13,7 @@
 #     --region us-central1 \
 #     --no-allow-unauthenticated \
 #     --service-account gbfs-poller-sa@bike-demand-ml-system.iam.gserviceaccount.com \
-#     --max-instances 1 --memory 256Mi --cpu 1 --timeout 540
+#     --max-instances 1 --concurrency 1 --memory 512Mi --cpu 1 --timeout 60
 # =============================================================================
 
 # ── Imports ───────────────────────────────────────────────────

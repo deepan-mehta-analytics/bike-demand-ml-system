@@ -186,7 +186,7 @@ bike-demand-ml-system/
 │       └── chicago/                    ← random_forest_model.pkl + feature_columns.pkl
 │
 ├── reports/
-│   └── feature_importance.csv          ← per-city feature importances of the v4.5.2 models (one-hot columns summed), consumed by the Shiny dashboard
+│   └── feature_importance.csv          ← per-city feature importances of the v4.6.1 models (one-hot columns summed), consumed by the Shiny dashboard
 │
 ├── services/
 │   └── predictor.py                    ← service layer: lazy singleton, decouples API from ML
@@ -874,9 +874,9 @@ Six city datasets are normalised to a common 14-column Seoul schema before train
 | City | Source | Rows | Period | Notes |
 |------|--------|------|--------|-------|
 | **Seoul** | [Seoul OpenData OA-15182 따릉이 per-trip log](https://data.seoul.go.kr/dataList/OA-15182/F/1/datasetView.do) + [Open-Meteo](https://open-meteo.com/) | 35,063 | Jan 2022 – Dec 2025 | Monthly per-trip CSVs aggregated to hourly counts; weather joined via `fetch_seoul_weather.py` |
-| **London** | [Kaggle London Bike Sharing](https://www.kaggle.com/datasets/hmavrodiev/london-bike-sharing-dataset) | 17,414 | Jan 2015 – Jan 2017 | 3 meteorological columns absent (zeroed) |
-| **NYC** | [BigQuery `new_york_citibike`](https://console.cloud.google.com/marketplace/product/city-of-new-york/nyc-citi-bike) + [Open-Meteo](https://open-meteo.com/) | 34,187 | Jan 2014 – Dec 2018 | Trip counts from BigQuery; weather joined via `fetch_nyc_weather.py` |
-| **Washington DC** | [Capital Bikeshare system data](https://capitalbikeshare.com/system-data) + [Open-Meteo](https://open-meteo.com/) | 37,663 | Jan 2014 – Dec 2018 | Trip counts aggregated from quarterly CSVs; weather joined via `fetch_dc_weather.py` |
+| **London** | [Kaggle London Bike Sharing](https://www.kaggle.com/datasets/hmavrodiev/london-bike-sharing-dataset) | 17,414 | Jan 2015 – Jan 2017 | Visibility, rain and three other weather fields are not in the source (filled with 0) |
+| **NYC** | [BigQuery `new_york_citibike`](https://console.cloud.google.com/marketplace/product/city-of-new-york/nyc-citi-bike) + [Open-Meteo](https://open-meteo.com/) | 34,187 | Jan 2014 – May 2018 | Trip counts from BigQuery; weather joined via `fetch_nyc_weather.py` |
+| **Washington DC** | [Capital Bikeshare system data](https://capitalbikeshare.com/system-data) + [Open-Meteo](https://open-meteo.com/) | 37,663 | Jan 2014 – Apr 2018 | Trip counts aggregated from quarterly CSVs; weather joined via `fetch_dc_weather.py` |
 | **Paris** | [Paris OpenData Vélib' Métropole counter ZIPs](https://opendata.paris.fr) + [Open-Meteo](https://open-meteo.com/) | 17,539 | 2023–2024 | Annual historical ZIPs (2023+2024); MEAN station counter scale; joined via `fetch_paris_weather.py`. 2022 export dropped in v4.3.0 as a data-quality gate (peaked 2h later than 2023+2024 in both AM and PM rush across DST seasons; root cause not identified; reversible). |
 | **Chicago** | [Divvy Bikes system data](https://divvybikes.com/system-data) + [Open-Meteo](https://open-meteo.com/) | 32,720 | 2019–2022 | Quarterly CSVs (37/38 quarters; Q2-2019 skipped — different schema); joined via `fetch_chicago_weather.py` |
 

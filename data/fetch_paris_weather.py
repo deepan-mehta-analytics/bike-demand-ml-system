@@ -6,7 +6,7 @@ Builds the Paris training dataset for the bike demand RF model.
 Prerequisites:
   1. Download annual ZIP attachments from the historical counter dataset:
        https://opendata.paris.fr/explore/dataset/comptage-velo-historique-donnees-compteurs/information/
-     Recommended: 2022 + 2023 + 2024 (3 clean post-COVID years, no lockdown distortion).
+     Recommended: 2023 + 2024 (2022 rows are filtered out below as a data-quality gate).
      Direct ZIP URLs:
        .../attachments/2022_comptage_velo_donnees_compteurs_zip
        .../attachments/2023_comptage_velo_donnees_compteurs_zip
@@ -86,7 +86,7 @@ def aggregate_counter_data() -> pd.DataFrame:
             f"No source CSVs found in '{RAW_DIR}'.\n"
             "Download annual ZIPs from the historical counter dataset:\n"
             "  https://opendata.paris.fr/explore/dataset/comptage-velo-historique-donnees-compteurs/information/\n"
-            "Recommended: 2022 + 2023 + 2024 ZIPs.\n"
+            "Recommended: 2023 + 2024 ZIPs.\n"
             f"Extract the CSVs and place them in '{RAW_DIR}'."
         )
 
@@ -136,11 +136,11 @@ def aggregate_counter_data() -> pd.DataFrame:
     # ── Option B (v4.3.0): drop 2022 rows as a data-quality gate ─────────────
     # The 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in
     # both AM and PM rush hours, consistent across DST seasons (Jan vs Jul).
-    # This anomaly is intrinsic to the source export (likely an internal
-    # aggregation difference in the provider's pipeline) and is NOT a
-    # timezone parsing bug on our side — the parser above is correct for
-    # 2023+2024 ISO-with-offset rows. Verification evidence captured in
-    # project_paris_2022_anomaly.md.
+    # The shift is present in the source export itself, so it is not caused
+    # by timezone parsing here — the parser above is correct for the
+    # 2023+2024 ISO-with-offset rows. The root cause is not identified;
+    # see the Paris section of data/raw/README.md.
+    #
     # Filter is reversible: remove this block if a root cause is ever found
     # and a per-row correction is established.
     rows_before_2022_filter = len(df)                                  # capture row count for diagnostic log

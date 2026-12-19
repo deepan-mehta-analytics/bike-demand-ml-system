@@ -20,24 +20,22 @@ _DEFAULT_MAX_MODEL_MB = 25                                    # 50 trees + 5-row
 
 # ── City Config ───────────────────────────────────────────────────────────
 # Each tuple: (csv_path, city_label, rmse_threshold)
-# Thresholds sit above the true time-split RMSE (v4.5.2) with 12–59% headroom to absorb minor
+# Thresholds sit above the v4.6.1 RMSE on the newest 20% in time, with 12–59% headroom to absorb minor
 # random-state variance while still catching meaningful data-quality or feature-pipeline regressions.
-# v4.5.2 RMSEs are on the newest 20% in time; earlier figures (in brackets) came from a split that
-# held out days 25–31 of every month because five CSVs were stored in DD/MM/YYYY text order.
 # All six cities load from data/processed/ (uppercase Seoul schema).
 _CITY_CONFIGS = [
-    ("data/processed/seoul_bike_sharing.csv",  "seoul",  2080),  # v4.5.2 RMSE 1637.84 (v4.5.1 1363.03); 2022-2025 OA-15182; 27% headroom
-    ("data/processed/london_bike_sharing.csv", "london",  350),  # v4.5.2 RMSE 312.75 (unchanged: London's CSV was already time-ordered); 12% headroom
-    ("data/processed/nyc_bike_sharing.csv",    "nyc",     750),  # v4.5.2 RMSE 661.78 (v4.5.1 469.26); ridership growth the forest can't extrapolate; 13% headroom
-    ("data/processed/dc_bike_sharing.csv",     "dc",      150),  # v4.5.2 RMSE 123.42 (v4.5.1 119.54); 22% headroom
-    ("data/processed/paris_bike_sharing.csv",  "paris",    40),  # v4.5.2 RMSE  25.18 (v4.5.1 20.59; 2022 dropped since v4.3.0); normalised MEAN scale; 59% headroom
-    ("data/processed/chicago_bike_sharing.csv","chicago",  350),  # v4.5.2 RMSE 237.87 (v4.5.1 200.69); 47% headroom
+    ("data/processed/seoul_bike_sharing.csv",  "seoul",  2080),  # v4.6.1 RMSE 1635.16; 2022-2025 OA-15182; 27% headroom
+    ("data/processed/london_bike_sharing.csv", "london",  350),  # v4.6.1 RMSE 312.92; 12% headroom
+    ("data/processed/nyc_bike_sharing.csv",    "nyc",     750),  # v4.6.1 RMSE 660.64; ridership growth the forest can't extrapolate; 13% headroom
+    ("data/processed/dc_bike_sharing.csv",     "dc",      150),  # v4.6.1 RMSE 123.09; 22% headroom
+    ("data/processed/paris_bike_sharing.csv",  "paris",    40),  # v4.6.1 RMSE  25.08 (2022 dropped since v4.3.0); normalised MEAN scale; 59% headroom
+    ("data/processed/chicago_bike_sharing.csv","chicago",  350),  # v4.6.1 RMSE 237.66; 47% headroom
 ]
 
 
 # ── RMSE Gate ─────────────────────────────────────────────────────────────
 
-@pytest.mark.slow                                             # excluded from Job 2; runs only in Job 7 (push to main)
+@pytest.mark.slow                                             # excluded from Job 2; runs only in Job 6 (push to main)
 @pytest.mark.parametrize(
     "csv_path, city, threshold",
     _CITY_CONFIGS,

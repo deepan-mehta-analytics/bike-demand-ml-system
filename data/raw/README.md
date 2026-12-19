@@ -58,12 +58,12 @@ data/raw/
 - **Source:** [Kaggle — London Bike Sharing Dataset](https://www.kaggle.com/datasets/hmavrodiev/london-bike-sharing-dataset)
 - **Coverage:** 2015–2017 (17,414 hourly rows)
 - **Format:** Kaggle schema — normalised to Seoul schema via `data/prepare_city_data.prepare_london()`
-- **Key differences:** Wind speed in km/h (converted ÷3.6 to m/s); season as integer 0–3; no VISIBILITY/SOLAR_RADIATION columns (zeroed in prepare step)
+- **Key differences:** Wind speed in km/h (converted ÷3.6 to m/s); season as integer 0–3; no VISIBILITY, DEW_POINT_TEMPERATURE, SOLAR_RADIATION, RAINFALL or SNOWFALL columns (filled with 0 in the prepare step)
 
 ### NYC — `nyc/`
 
 - **Source:** BigQuery `bigquery-public-data.new_york_citibike.citibike_trips` (2014–2018) + Open-Meteo historical API
-- **Coverage:** 2014–2018 (34,187 hourly rows after join)
+- **Coverage:** Jan 2014 – May 2018 (34,187 hourly rows after join)
 - **`nyc_trips_hourly.csv`** — exported from BigQuery console; columns: DATE (DD/MM/YYYY), HOUR, RENTED_BIKE_COUNT
 - **`nyc_weather.csv`** — Open-Meteo archive (lat=40.71, lng=-74.01, timezone=America/New_York); columns: DATE, HOUR + 7 weather variables
 - **`nyc_joined.csv`** — inner join of the above two files on DATE + HOUR
@@ -72,7 +72,7 @@ data/raw/
 ### Washington DC — `dc/`
 
 - **Source:** [Capital Bikeshare System Data](https://capitalbikeshare.com/system-data) (2014–2018) + Open-Meteo historical API
-- **Coverage:** 2014–2018 (37,663 hourly rows after join)
+- **Coverage:** Jan 2014 – Apr 2018 (37,663 hourly rows after join)
 - **`dc/trips/`** — raw quarterly/annual Capital Bikeshare CSV files (not committed to git — download from Capital Bikeshare and extract here)
 - **`dc_trips_hourly.csv`** — Capital Bikeshare trips aggregated to DATE + HOUR (produced by `fetch_dc_weather.py`)
 - **`dc_weather.csv`** — Open-Meteo archive (lat=38.8951, lng=-77.0364, timezone=America/New_York)
@@ -88,8 +88,8 @@ data/raw/
 - **`paris_weather.csv`** — Open-Meteo archive (lat=48.8566, lng=2.3522, timezone=Europe/Paris)
 - **`paris_joined.csv`** — inner join of counter + weather on DATE + HOUR
 - Regenerate with: `python -m data.fetch_paris_weather`
-- **Note on scale:** Paris uses MEAN counter values, not raw station sums — RMSE of 25.18 bikes/hr on a true time-ordered hold-out (v4.5.2; the earlier 20.59, 20.51 and 23.30 came from an unsorted split) is correct for this normalised scale (~50–500/hr range), not directly comparable to other cities' raw counts.
-- **Option B 2022 drop (v4.3.0):** the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, so it is not a time-zone parser bug on our side; the root cause is not identified. The fetch script (`data/fetch_paris_weather.py:135-149`) filters 2022 rows out at the post-concat stage as a data-quality gate. Reversible by removing that single block if upstream ever publishes a correction.
+- **Note on scale:** Paris uses MEAN counter values, not raw station sums — RMSE of 25.08 bikes/hr on a time-ordered hold-out (v4.6.1) is correct for this normalised scale (~50–500/hr range), not directly comparable to other cities' raw counts.
+- **Option B 2022 drop (v4.3.0):** the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, so it is not a time-zone parser bug on our side; the root cause is not identified. The fetch script (`data/fetch_paris_weather.py:136-149`) filters 2022 rows out at the post-concat stage as a data-quality gate. Reversible by removing that single block if upstream ever publishes a correction.
 
 ### Chicago — `chicago/`
 

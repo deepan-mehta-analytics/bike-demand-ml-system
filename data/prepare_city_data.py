@@ -193,7 +193,7 @@ def nyc_bigquery_sql() -> str:
         `bigquery-public-data.new_york_citibike.citibike_trips`
     WHERE
         starttime IS NOT NULL
-        AND EXTRACT(YEAR FROM starttime) BETWEEN 2017 AND 2022   -- limit to recent years
+        AND EXTRACT(YEAR FROM starttime) BETWEEN 2014 AND 2018   -- years in the committed training file
     GROUP BY DATE, HOUR
     ORDER BY DATE, HOUR
     """                                                                # returns hourly demand without weather columns

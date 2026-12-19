@@ -39,7 +39,7 @@ def evaluate_thresholds(readings: dict) -> list:                        # evalua
                 "limit": THRESHOLDS["registry_max_versions_per_pkg"],   # the threshold that was exceeded
             })
     total_gb = registry.get("total_gb", 0.0)                           # total repo size in GB (0.0 if absent)
-    if total_gb > THRESHOLDS["registry_max_total_gb"]:                  # trip when repo exceeds 10 GB
+    if total_gb > THRESHOLDS["registry_max_total_gb"]:                  # trip when the repo exceeds its size limit
         alerts.append({
             "check": "registry_size",                                   # discriminator key
             "total_gb": total_gb,                                       # actual size
@@ -70,7 +70,7 @@ def evaluate_thresholds(readings: dict) -> list:                        # evalua
 
     # ── GCS ────────────────────────────────────────────────────────────────────
     for bucket, size_gb in readings.get("gcs", {}).get("bucket_sizes", {}).items():  # check each bucket independently
-        if size_gb > THRESHOLDS["gcs_max_bucket_gb"]:                   # trip at 4 GB per bucket (free total is 5 GB)
+        if size_gb > THRESHOLDS["gcs_max_bucket_gb"]:                   # trip at 5 GB per bucket (free total is 5 GB)
             alerts.append({
                 "check": "gcs_bucket",                                  # discriminator key
                 "bucket": bucket,                                       # bucket name for actionability
@@ -93,7 +93,7 @@ def evaluate_thresholds(readings: dict) -> list:                        # evalua
 
     # ── Spend ──────────────────────────────────────────────────────────────────
     mtd = readings.get("spend", {}).get("mtd_cost_inr", 0.0)           # month-to-date spend in INR (0.0 if check failed)
-    if mtd > THRESHOLDS["spend_mtd_max_inr"]:                          # trip at ₹500 MTD
+    if mtd > THRESHOLDS["spend_mtd_max_inr"]:                          # trip at the month-to-date limit
         alerts.append({
             "check": "spend_mtd",                                       # discriminator key
             "mtd_cost_inr": mtd,                                        # actual spend

@@ -59,7 +59,6 @@ mlflow:
   #   gsutil cp gs://bike-demand-staging/mlflow/mlflow.db /tmp/mlflow.db
   #   mlflow ui --backend-store-uri sqlite:////tmp/mlflow.db
   gcs_base: "gs://bike-demand-staging/mlflow"  # GCS base path for tracking DB + artifacts
-  experiment_prefix: "bike-demand"  # → experiments named "bike-demand-seoul", "bike-demand-london" etc.
   experiment_prefix: "bike-demand"   # → experiments named "bike-demand-seoul", "bike-demand-london" etc.
 
 # ── Automated retraining config ───────────────────────────────
@@ -70,7 +69,7 @@ retraining:
   rmse_improvement_threshold: 0.97
   cities:
     - name: "seoul"                   # city identifier — matches artifact directory name
-      data_path: "data/processed/seoul_bike_sharing.csv"  # Seoul OA-15182 따릉이 + Open-Meteo (Jan 2022 - Dec 2024)
+      data_path: "data/processed/seoul_bike_sharing.csv"  # Seoul OA-15182 따릉이 + Open-Meteo (Jan 2022 - Dec 2025)
     - name: "london"                  # city identifier
       data_path: "data/processed/london_bike_sharing.csv"  # Kaggle london_merged.csv (prepared)
     - name: "nyc"                     # city identifier
@@ -79,4 +78,4 @@ retraining:
       data_path: "data/processed/dc_bike_sharing.csv"    # Capital Bikeshare + Open-Meteo join (prepared)
   param_grid:
     n_estimators: [100, 200, 300]     # tree count options — 6 combos total (3 × 2)
-    max_features: ["sqrt", "log2"]    # feature sampling strategies — sqrt≈7 features, log2≈5 features
+    max_features: ["sqrt", "log2"]    # features considered at each split

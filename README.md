@@ -1,80 +1,82 @@
 # 🚴 Bike Demand ML System
 
+---
+
 ## ⚡ Quick Summary
 
-This project started as the **Python ML backend** for a companion R Shiny capstone dashboard — a FastAPI service wrapping a Seoul Random Forest model. It didn't stop there. Across sixteen releases (v1.0.0 → v4.6.1) it grew into a multi-city ML platform: managed retraining on Vertex AI, MLflow experiment tracking, a GCS-backed model registry with RMSE promotion gates, a live GBFS station data pipeline, and a CI-enforced accuracy test suite. The origin is still visible in the architecture; the engineering layers built on top are the portfolio signal.
-
-**What it became — across sixteen releases**
-
-- **Multi-city Random Forest inference API** — per-city RF models for all 6 cities (Seoul, London, NYC, Washington DC, Paris, Chicago) served via a Pydantic-validated `/predict` endpoint on GCP Cloud Run; lazy-loaded singleton service layer decouples business logic from the API surface; train/serve feature schema persisted via `joblib` to prevent skew. Since v4.5.1 the six models are size-capped per city and stored compressed (38 MB together on disk, from ~1.2 GB) so they all fit in one 512 MiB instance, with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back.
-- **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combo hyperparameter sweep to Vertex AI every Sunday; results tracked in SQLite + GCS-backed MLflow; a 3% RMSE gate enforced model quality before any city model was promoted to the Production registry. *(Deactivated June 2026 — portfolio mode; static models are sufficient for demos. Re-enable by redeploying `bike-demand-trigger` and restoring the Cloud Scheduler cron.)*
-- **Per-city data pipelines** — Open-Meteo historical API + GBFS open data fetchers for each city; Seoul rebuilt to a 4-year OA-15182 hourly scope (v4.2.0 → refreshed 2026-06-02, 35,063 rows, RMSE 1,635.16 on a true time-ordered hold-out); Paris re-aligned to wall-clock-local time with a 2022 anomaly data-quality drop (v4.3.0). GBFS live station feed live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts.
-- **Weekly availability calibration** — a Monday GitHub Actions job (`availability-calibration.yml`) measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus per-station hourly drain rates, from the last 7 days of `station_snapshots`; it publishes two small BigQuery tables that drive the Shiny dashboard's Few bikes / Some / Plenty station filter and its Operator outlook (Empty soon / Balanced / Full soon in 30 minutes). Verified on BigQuery 2026-12-03: 10.8 M snapshot rows read, 4 cities measured, 150,770 station-hour drain rates written *(v4.6.0)*. The scheduled runs on 7 and 14 December each read about 12.65 M rows and measured the same 4 cities.
-- **CI-enforced accuracy gates** — 132-test pytest suite (64 ML inference + data + availability calibration, 63 cost-audit, 5 billing kill-switch): schema guards, a time-ordered split guard, per-city RMSE + model-size gates, no-fallback routing guarantees, Dataflow pipeline contracts, GBFS 5-min window aggregator unit tests, and GCP resource health checks; enforced on every push via GitHub Actions.
-
-**Engineering choices that signal the skills**
-
-Four decisions in the version history show judgment beyond "make it work":
-
-*GCP pipeline right-sizing (v3.1.0):* The live station data pipeline shipped first as **Apache Beam / Dataflow** — managed streaming, Pub/Sub ingestion, windowed aggregations. After running it in production, it was rebuilt:
-
-- **Why Dataflow was wrong** — designed for large-scale continuous streams; polling four GBFS feeds (NYC, DC, London, Chicago) every five minutes is a cron job, not a streaming problem. Dataflow was burning paid GCP resources on a workload that never needed its machinery.
-- **What replaced it** — a **Cloud Run** service triggered by **Cloud Scheduler** (5-min cron, OIDC auth), writing station snapshots to a BigQuery 7-day partitioned table via load jobs — unconditionally free at this volume.
-- **Outcome** — the same live data in the Shiny GCP Stream tab; zero always-free-tier cost; no Beam pipeline, no job monitoring.
-
-*Data quality discipline (v4.3.0):* Paris 2022 training data was dropped as a data-quality gate: its rush-hour peaks came two hours later than 2023 and 2024 in every month; root cause not identified. Together with the same release's time-zone fix, RMSE improved from 23.30 → 20.51 (both measured on the pre-v4.5.2 split). Knowing when to *exclude* data — and being able to justify it against the metric — is a model engineering judgment the RMSE tables in this repo make explicit.
-
-*Honest evaluation (v4.5.2):* An audit of the "chronological 80/20 split" found that five of the six city CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the test set was days 25–31 of every month rather than the newest period. Sorting by time before the split raised the reported RMSE by 3–41% (London unchanged); those higher numbers are the honest ones and are the ones published. A follow-up experiment tested six ways of handling demand trends across all cities before choosing a direction (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
-
-*Training on what serving can supply (v4.6.1):* The models train only on weather inputs the live forecast provides. Dew point, solar radiation and snowfall are accepted by the API for compatibility but are not model features, and tests enforce this. City RMSEs stay within 0.4% of v4.5.2 with the simpler feature set.
-
-*Service-layer architecture:* Business logic lives in `services/predictor.py`, not in `api/app.py`. The API surface calls the service; the service calls the inference pipeline. This decoupling means logging, monitoring, A/B testing, or model versioning can be wired in without touching the API contract — a standard production ML engineering pattern that notebook-to-API migrations routinely skip.
+This project started as the **Python ML backend** for a companion R Shiny capstone dashboard: a FastAPI service wrapping one Seoul Random Forest. Across sixteen releases (v1.0.0 → v4.6.1) it grew into a **multi-city ML platform on Google Cloud**: per-city models behind one API on Cloud Run, a live station data pipeline into BigQuery, a weekly calibration job, and accuracy gates that every model must pass before it is deployed.
 
 ### Capstone companion backend. Evolved into a production ML platform. The engineering layers are the portfolio.
+
+#### 🤖 The models and API
+
+- 🌍 **Multi-city inference API** — one Random Forest per city (Seoul, London, NYC, Washington DC, Paris, Chicago) behind a Pydantic-validated `/predict` endpoint on Cloud Run; models load on first use, and the feature list saved at training time is reapplied when serving to prevent train/serve skew
+- 📦 **Sized for the server** — since v4.5.1 the six models are size-capped and stored compressed (38 MB together on disk, from ~1.2 GB), so they all fit in one 512 MiB instance with equal or better RMSE in 4 of 6 cities, and a CI gate fails any model that grows back
+- 🧪 **Vertex AI managed retraining** — a `bike-demand-trigger` Cloud Run service submitted a 6-combination sweep to Vertex AI every Sunday, tracked in MLflow (SQLite + GCS), with a 3% RMSE gate before promotion to the Production registry *(paused since June 2026 to hold cost at zero; redeploy `bike-demand-trigger` and restore the Cloud Scheduler job to re-enable)*
+
+#### 🚲 The data
+
+- 🌦️ **Per-city data pipelines** — trip data joined with Open-Meteo weather for each city; Seoul covers four years (OA-15182, 35,063 rows, RMSE 1,635.16 on a time-ordered hold-out), and Paris is aligned to local wall-clock time with a data-quality gate on its 2022 export
+- 📡 **Live station feed** — GBFS and TfL station counts every 5 minutes, live again since 2026-11-27 (paused June–November for zero cost) with hard runaway limits and daily cost-audit alerts
+- 🎯 **Weekly availability calibration** — a Monday GitHub Actions job measures, per city, the bike count below which a station is likely to empty within 30 minutes, plus hourly drain rates per station, from the last 7 days of `station_snapshots`. It publishes two small BigQuery tables that drive the dashboard's Few bikes / Some / Plenty filter and its Empty soon / Balanced / Full soon outlook *(v4.6.0; verified 2026-12-03: 10.8 M rows read, 4 cities measured, 150,770 station-hour rates written; the scheduled runs on 7 and 14 December each read about 12.65 M rows and measured the same 4 cities)*
+
+#### 🛡️ The quality gates
+
+- ✅ **132 automated tests** — 64 for ML inference, data and calibration, 63 for the cost audit and 5 for the billing kill switch: schema guards, a time-ordered split guard, per-city RMSE and model-size gates, no-fallback routing, pipeline contracts and GCP resource checks, run on every push with GitHub Actions
+
+#### 🧠 Engineering choices that signal the skills
+
+- 📐 **Right-sizing the pipeline (v3.1.0)** — live station data first ran on **Apache Beam / Dataflow** with Pub/Sub. Polling four feeds (NYC, DC, London, Chicago) every five minutes is a scheduled job, not a large continuous stream, so it became a **Cloud Run** service triggered by **Cloud Scheduler** (OIDC auth) that writes to a 7-day partitioned BigQuery table with free load jobs. Same live data, zero cost within the free tier, no streaming job to look after
+- 🔍 **Data quality discipline (v4.3.0)** — the Paris 2022 export was left out because its rush-hour peaks came two hours later than 2023 and 2024 in every month (root cause not identified). With the same release's time-zone alignment, RMSE improved from 23.30 to 20.51 (both on the pre-v4.5.2 split)
+- 🕐 **Honest evaluation (v4.5.2)** — rows are sorted by time before the 80/20 split, so every published score is measured on a genuinely later period. Six ways of handling demand trends were then tested across all cities before choosing a direction (see [How this system handles changing trends](#how-this-system-handles-changing-trends))
+- 🎯 **Training on what serving can supply (v4.6.1)** — the models train only on weather inputs the live forecast provides. Dew point, solar radiation and snowfall are accepted by the API for compatibility but are not model features, and tests enforce this. City RMSEs stay within 0.4% of v4.5.2 with the simpler feature set
+- 🧩 **Service-layer architecture** — business logic lives in `services/predictor.py`, not in `api/app.py`, so logging, monitoring, A/B testing or model versioning can be added without touching the API contract
 
 ---
 
 ## 🏷️ Project Badges
 
-[![CI](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/actions/workflows/ci.yml/badge.svg)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![scikit-learn](https://img.shields.io/badge/scikit--learn-1.8-F7931E?style=for-the-badge&logo=scikit-learn&logoColor=white)](https://scikit-learn.org/)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![scikit-learn](https://img.shields.io/badge/scikit--learn-1.8-F7931E?style=for-the-badge&logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Inference_API-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
 [![pandas](https://img.shields.io/badge/pandas-3.x-150458?style=for-the-badge&logo=pandas&logoColor=white)](https://pandas.pydata.org/)
-[![Pydantic](https://img.shields.io/badge/Pydantic-Validation-E92063?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
-[![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-[![Status](https://img.shields.io/badge/v3.0.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
-[![Status](https://img.shields.io/badge/v3.1.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v3.1.0)
-[![Status](https://img.shields.io/badge/v4.0.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
-[![Status](https://img.shields.io/badge/v4.1.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
-[![Status](https://img.shields.io/badge/v4.2.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.2.0)
-[![Status](https://img.shields.io/badge/v4.3.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.3.0)
-[![Status](https://img.shields.io/badge/v4.4.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.4.0)
-[![Status](https://img.shields.io/badge/v4.5.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.0)
-[![Status](https://img.shields.io/badge/v4.5.1-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.1)
-[![Status](https://img.shields.io/badge/v4.5.2-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.5.2)
-[![Status](https://img.shields.io/badge/v4.6.0-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.6.0)
-[![Status](https://img.shields.io/badge/v4.6.1-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.6.1)
+
 [![Cloud Run](https://img.shields.io/badge/Cloud_Run-Live-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app)
-[![GBFS Poller](https://img.shields.io/badge/GBFS_Poller-Live-brightgreen?style=for-the-badge&logo=googlecloud&logoColor=white)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system)
-[![Prometheus](https://img.shields.io/badge/Prometheus-metrics-orange?style=for-the-badge&logo=prometheus&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app/metrics)
+[![BigQuery](https://img.shields.io/badge/BigQuery-Live_Stations-669DF6?style=for-the-badge&logo=googlebigquery&logoColor=white)](https://cloud.google.com/bigquery)
+[![GBFS Poller](https://img.shields.io/badge/GBFS_Poller-Live-34A853?style=for-the-badge&logo=googlecloud&logoColor=white)](pipeline/gbfs_poller_service.py)
+[![Prometheus](https://img.shields.io/badge/Prometheus-%2Fmetrics-E6522C?style=for-the-badge&logo=prometheus&logoColor=white)](https://bike-demand-api-76372oragq-uc.a.run.app/metrics)
+[![Docker](https://img.shields.io/badge/Docker-GHCR_Image-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/pkgs/container/bike-demand-ml-system)
+
+[![CI](https://img.shields.io/github/actions/workflow/status/deepan-mehta-analytics/bike-demand-ml-system/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-132-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](#-tests)
+[![Release](https://img.shields.io/badge/v4.6.1-Released-success?style=for-the-badge)](https://github.com/deepan-mehta-analytics/bike-demand-ml-system/releases/tag/v4.6.1)
+[![License](https://img.shields.io/badge/License-All_Rights_Reserved-6C757D?style=for-the-badge)](LICENSE)
 
 ---
 
 ## 📌 Project Overview
-This project implements an **end-to-end machine learning system** for forecasting hourly bike-rental demand. It evolves from data analytics into a structured ML platform with a clean separation between training, persistence, business logic, and API delivery.
 
-It trains across **six cities** (Seoul, London, NYC, Washington DC, Paris, Chicago) on a shared 14-column schema, demonstrating ML engineering patterns required to ship a model from notebook into a deployable multi-city API.
+This project implements an **end-to-end machine learning system** for forecasting hourly bike-rental demand in **six cities** (Seoul, London, NYC, Washington DC, Paris, Chicago) on a shared 14-column schema. It covers what it takes to move a model from a notebook to a deployed multi-city API. The [bike-demand-prediction](https://github.com/deepan-mehta-analytics/bike-demand-prediction) R Shiny dashboard is its main client.
 
-It implements:
+### ✅ Implemented — machine learning
 
-- **Train / Inference separation** — independent pipelines that share a single feature engineering module to guarantee schema consistency
-- **Model persistence** — trained model and feature schema serialised via `joblib` for reproducible deployment
-- **Service-layer architecture** — business logic decoupled from the API surface, enabling future extensions (logging, monitoring, A/B testing) without touching API code
-- **FastAPI inference API** — Pydantic-validated `/predict` endpoint with batch support and auto-generated Swagger UI
-- **Lazy artifact loading** — singleton pattern that loads the model once per process and gracefully tolerates missing artifacts at import time
-- **Reproducible feature schema** — feature columns persisted at training time and re-aligned at inference; models train only on inputs the live forecast can supply, which prevents train/serve skew (v4.6.1)
-- **Tree-aware pipeline** — no scaling overhead since Random Forest is invariant to monotonic feature transforms
+- 🔀 **Train / inference separation** — independent pipelines that share one feature engineering module, so training and serving stay consistent
+- 💾 **Model persistence** — the trained model and its feature list are saved together with `joblib` for reproducible deployment
+- 📋 **Reproducible feature schema** — columns saved at training time are realigned at inference, and models train only on inputs the live forecast can supply (v4.6.1)
+- 🌲 **Tree-aware pipeline** — no scaling step, because Random Forest doesn't need it
+
+### ✅ Implemented — serving and operations
+
+- 🌐 **FastAPI inference API** — Pydantic-validated `/predict` endpoint with batch support and an automatic Swagger page
+- 🧩 **Service-layer architecture** — business logic is kept apart from the API code
+- ⏳ **Lazy model loading** — each city's model loads once per process, and a missing file never stops the API from starting
+- 📡 **Live station pipeline** — Cloud Scheduler → Cloud Run → BigQuery, every 5 minutes
+- 💰 **Cost guardrails** — daily cost audit with Slack and email alerts, plus a billing kill switch
+
+### 🔜 Planned
+
+- 📉 **v4.7.0** — drift detection and a retraining policy (see [Roadmap](#-roadmap))
 
 ---
 
@@ -82,23 +84,23 @@ It implements:
 
 | Layer | Tool | Purpose |
 |---|---|---|
-| Language | Python 3.11+ | Implementation language |
-| ML Framework | scikit-learn | Random Forest training, evaluation, feature pipelines |
-| Data Processing | pandas + NumPy | DataFrame operations, datetime feature engineering |
-| Model Persistence | joblib | Serialise model + feature schema to disk |
-| API Framework | FastAPI | Inference endpoint with auto-generated OpenAPI documentation |
-| Validation | Pydantic v2 | Strict request schema validation at the API boundary |
-| ASGI Server | uvicorn | Production-grade ASGI server for FastAPI |
-| Containerisation | Docker + Docker Compose | python:3.11-slim image; all 6 city models baked into image at build time |
-| Testing | pytest + httpx + anyio | Schema guard, RMSE + model-size gates (6 cities), routing guarantee, async API tests |
-| Linting / CI | ruff + GitHub Actions | Lint → test → docker build → RMSE accuracy gates (Job 6) on push to main; runners pinned to `ubuntu-26.04` (moved from 24.04 after a green trial run, 2026-11-27) and a guard job fails on any `*-latest` label |
-| Experiment Tracking | MLflow *(v4.0.0)* | GCS-backed run tracking, model registry, RMSE gate *(paused since June 2026)* |
-| ML Platform | Vertex AI *(v4.0.0)* | Managed CustomJob for the weekly hyperparameter sweep *(paused since June 2026; zero-cost hold)* |
-| Serving | GCP Cloud Run | `bike-demand-api` (512 MiB), `gbfs-poller`, `cost-audit`, `billing-kill-switch` |
-| Data Warehouse | BigQuery | `station_snapshots` live station table (free load jobs), `availability_thresholds` + `station_drain_rates` (weekly calibration, v4.6.0) and the billing export for cost checks |
-| Scheduling | Cloud Scheduler · GitHub Actions | GBFS poller every 5 min; cost audit daily 09:00 UTC (OIDC); availability calibration Mondays 03:00 UTC (GitHub Actions) |
-| Alerting | Slack webhook (Secret Manager) + Cloud Monitoring | Daily cost-audit alerts in a private Slack channel and a log-based email alert policy |
-| Streaming (legacy) | Pub/Sub + Apache Beam on Dataflow *(v3.0.0)* | Original live-station path, superseded by the Cloud Run poller in v3.1.0; code kept runnable |
+| 🐍 **Language** | ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white) | Implementation language |
+| 🌲 **ML framework** | ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.8-F7931E?style=flat-square&logo=scikitlearn&logoColor=white) | Random Forest training, evaluation and feature pipelines |
+| 🐼 **Data processing** | ![pandas](https://img.shields.io/badge/pandas-3.x-150458?style=flat-square&logo=pandas&logoColor=white) ![NumPy](https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white) | DataFrame operations and date-time features |
+| 💾 **Model persistence** | ![joblib](https://img.shields.io/badge/joblib-compressed_.pkl-6C757D?style=flat-square) | Saves each model with its feature list |
+| 🌐 **API** | ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white) ![uvicorn](https://img.shields.io/badge/uvicorn-ASGI-2094F3?style=flat-square) | Inference endpoint with automatic OpenAPI documentation |
+| 🛡️ **Validation** | ![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?style=flat-square&logo=pydantic&logoColor=white) | Rejects malformed requests at the API boundary |
+| ☁️ **Serving** | ![Cloud Run](https://img.shields.io/badge/Cloud_Run-4_services-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | `bike-demand-api` (512 MiB), `gbfs-poller`, `cost-audit`, `billing-kill-switch` |
+| 🗄️ **Data warehouse** | ![BigQuery](https://img.shields.io/badge/BigQuery-free_load_jobs-669DF6?style=flat-square&logo=googlebigquery&logoColor=white) | `station_snapshots` live table, `availability_thresholds` + `station_drain_rates` (weekly calibration, v4.6.0) and the billing export for cost checks |
+| ⏰ **Scheduling** | ![Cloud Scheduler](https://img.shields.io/badge/Cloud_Scheduler-OIDC-4285F4?style=flat-square&logo=googlecloud&logoColor=white) ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-weekly-2088FF?style=flat-square&logo=githubactions&logoColor=white) | GBFS poller every 5 min and cost audit daily at 09:00 UTC; calibration on Mondays at 03:00 UTC |
+| 🚨 **Alerting** | ![Slack](https://img.shields.io/badge/Slack-webhook-4A154B?style=flat-square) ![Cloud Monitoring](https://img.shields.io/badge/Cloud_Monitoring-email-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | Daily cost-audit alerts in a private channel (webhook in Secret Manager) and a log-based email policy |
+| 📈 **Observability** | ![Prometheus](https://img.shields.io/badge/Prometheus-%2Fmetrics-E6522C?style=flat-square&logo=prometheus&logoColor=white) ![Cloud Logging](https://img.shields.io/badge/Cloud_Logging-JSON-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | Request metrics and one structured log line per prediction call |
+| 🐳 **Containers** | ![Docker](https://img.shields.io/badge/Docker-python:3.11--slim-2496ED?style=flat-square&logo=docker&logoColor=white) ![GHCR](https://img.shields.io/badge/GHCR-181717?style=flat-square&logo=github&logoColor=white) ![Artifact Registry](https://img.shields.io/badge/Artifact_Registry-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | All six city models are baked into the image at build time |
+| 🧪 **Testing** | ![pytest](https://img.shields.io/badge/pytest-132_tests-0A9EDC?style=flat-square&logo=pytest&logoColor=white) ![httpx](https://img.shields.io/badge/httpx_%C2%B7_anyio-6C757D?style=flat-square) | Schema guard, RMSE and model-size gates (6 cities), routing guarantee, async API tests |
+| ⚙️ **CI/CD** | ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-ubuntu--26.04-2088FF?style=flat-square&logo=githubactions&logoColor=white) ![Ruff](https://img.shields.io/badge/Ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black) | Lint → test → Docker build → accuracy gates → deploy on push to `main`; a guard job keeps runners pinned to an exact image |
+| ⏸️ **Experiment tracking** | ![MLflow](https://img.shields.io/badge/MLflow-paused-0194E2?style=flat-square&logo=mlflow&logoColor=white) | Run tracking and model registry on GCS with an RMSE gate (v4.0.0; paused since June 2026) |
+| ⏸️ **ML platform** | ![Vertex AI](https://img.shields.io/badge/Vertex_AI-paused-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | Managed CustomJob for the weekly sweep (v4.0.0; paused since June 2026 at zero cost) |
+| 📼 **Streaming (legacy)** | ![Dataflow](https://img.shields.io/badge/Dataflow-Apache_Beam-E25A1C?style=flat-square) ![Pub/Sub](https://img.shields.io/badge/Pub%2FSub-4285F4?style=flat-square&logo=googlecloud&logoColor=white) | Original live-station path (v3.0.0), replaced by the Cloud Run poller in v3.1.0; code kept runnable |
 
 ---
 
@@ -112,21 +114,56 @@ Public bike-share operators need to forecast hourly demand in order to balance f
 
 ## 🏗️ System Architecture
 
+```mermaid
+flowchart LR
+    CSV[("📄 City datasets<br/>6 hourly CSVs")]
+
+    subgraph TRAIN["🎓 Build and release (GitHub Actions)"]
+        direction LR
+        FE["🧮 Feature engineering"] --> SPLIT["🕐 Time-ordered split"] --> RF["🌲 One forest per city"] --> GATE{"🛡️ RMSE + size gates"} --> IMG["🐳 Docker image<br/>models baked in"]
+    end
+
+    subgraph SERVE["☁️ Serving (Cloud Run)"]
+        direction LR
+        API["🌐 FastAPI<br/>/predict"] --> SVC["🧩 Service layer<br/>picks the city model"] --> INF["🔮 Inference pipeline"]
+    end
+
+    subgraph LIVE["📡 Live station data"]
+        direction LR
+        SCH["⏰ Cloud Scheduler<br/>every 5 min"] --> POLL["📡 Cloud Run poller"] --> SNAP[("🗄️ BigQuery<br/>station_snapshots")] --> CAL["🎯 Weekly calibration"] --> TAB[("🗄️ BigQuery<br/>thresholds + drain rates")]
+    end
+
+    subgraph COST["💰 Cost guardrails"]
+        direction LR
+        AUD["🔎 Daily cost audit"] --> SLACK["🚨 Slack + email"]
+        BUD["💳 Billing budget"] --> KILL["🛑 Kill switch"]
+    end
+
+    FEEDS["🚲 GBFS + TfL feeds"] --> POLL
+    CSV --> FE
+    IMG --> API
+    APP["📊 R Shiny dashboard"] <-->|"weather in, demand out"| API
+    SNAP --> APP
+    TAB --> APP
+    VTX["⏸️ Vertex AI + MLflow<br/>weekly retraining"] -.-> RF
+
+    classDef done fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
+    classDef paused fill:#f5f5f5,stroke:#999,stroke-dasharray:4 3,color:#666
+    class FE,SPLIT,RF,GATE,IMG,API,SVC,INF,SCH,POLL,SNAP,CAL,TAB,AUD,SLACK,BUD,KILL done
+    class VTX paused
 ```
-[Raw CSV]  ──►  [Feature Engineering]  ──►  [Time-ordered Train / Test Split]
-     ──►  [Random Forest Training]  ──►  [Persist Model + Feature Schema]
-                                                     │
-                                                     ▼
-[Client]  ──►  [FastAPI /predict]  ──►  [Service Layer]  ──►  [Inference Pipeline]  ──►  [Predictions]
-```
+
+*Green is running; the dashed node is built and paused. The billing budget reaches the kill switch through a Pub/Sub message.*
 
 | Component | Module | Responsibility |
 |---|---|---|
-| 📊 Features | `models/features.py` | Datetime parsing, temporal feature extraction, one-hot encoding, `chronological_split` (sort by time, hold out the newest 20%) |
-| 🎓 Training | `models/train.py` | Train RF, evaluate (RMSE), persist artifacts, report feature importances |
-| 🔮 Inference | `models/predict.py` | Load artifacts, transform input, align schema, generate predictions |
-| 🧠 Service | `services/predictor.py` | Lazy-loaded singleton wrapping the inference pipeline |
-| 🌐 API | `api/app.py` | FastAPI app: `/`, `/predict`, `/docs` with Pydantic schemas |
+| 📊 **Features** | `models/features.py` | Datetime parsing, temporal feature extraction, one-hot encoding, `chronological_split` (sort by time, hold out the newest 20%) |
+| 🎓 **Training** | `models/train.py` | Train RF, evaluate (RMSE), persist artifacts, report feature importances |
+| 🔮 **Inference** | `models/predict.py` | Load artifacts, transform input, align schema, generate predictions |
+| 🧠 **Service** | `services/predictor.py` | Lazy-loaded singleton wrapping the inference pipeline |
+| 🌐 **API** | `api/app.py` | FastAPI app: `/`, `/predict`, `/docs`, `/metrics` with Pydantic schemas |
+| 📡 **Poller** | `pipeline/gbfs_poller_service.py` | Reads the live feeds and loads one row per station into BigQuery |
+| 🎯 **Calibration** | `pipeline/run_availability_calibration.py` | Measures thresholds and drain rates from 7 days of snapshots |
 
 ---
 
@@ -243,7 +280,7 @@ bike-demand-ml-system/
 
 ## ▶️ How to Run
 
-### 📌 Option 1 — Local (Recommended for development)
+### 💻 Option 1 — Local (Recommended for development)
 
 > All six city processed datasets are committed to the repo — no data download is needed. Clone, install, train, run.
 
@@ -514,7 +551,7 @@ CI has 7 jobs: Ruff lint → pytest (fast) → Docker build → push to GHCR →
 
 ## 📊 Model Performance
 
-### Per-City RMSE
+### 🌍 Per-City RMSE
 
 Artifacts stored at `models/artifacts/<city>/` — train each city with `python -m models.train --city <name> --data <path>`.
 
@@ -554,6 +591,8 @@ A Random Forest cannot predict above the levels it trained on, so NYC's newest p
 
 Extending a fitted trend fixes NYC but doubles Chicago's error and misses Seoul's decline: a fixed trend formula fails as soon as the trend changes. Retraining on the newest data is the only approach that helps or holds in every city. The system's answer is therefore operational rather than a feature trick: **detect** the shift by monitoring each city's prediction bias against actual demand, and **respond** by retraining on fresh data, with the RMSE gate deciding promotion. The retraining job exists (paused at zero cost since June 2026); drift detection and the retraining policy are the v4.7.0 roadmap item. The practical limit for a public-data system is how often each source publishes new trip data.
 
+#### 📦 Model size and city notes
+
 **Model size (v4.5.1):** unlimited 100-tree forests grew one leaf per training row and reached ~1.2 GB for six cities, which crashed the 512 MiB Cloud Run instance on every `/predict`. `forest_settings()` in `models/train.py` now trains 50 trees with at least 5 rows per leaf (Paris: 100 trees, depth ≤ 15, because its small normalised values lose the most from coarser leaves). With all six loaded the API peaks at ~320 MiB in a 512 MiB Linux container; model files are also saved compressed (153 → 38 MB on disk) because Cloud Run counts cached file data toward the limit. The coarser leaves also regularise the forest, which is why four cities got slightly more accurate.
 
 NYC is the most hour-driven city after London, Paris and DC — HOUR accounts for 53% of feature importance, reflecting New York's dense commuter cycling pattern. Its RMSE is the highest relative to demand because of the growth trend above.
@@ -566,7 +605,7 @@ Paris RMSE (25.08) is low because the Vélib' source data uses a normalised MEAN
 
 See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL + `data/fetch_nyc_weather.py` / `data/fetch_dc_weather.py` for the Open-Meteo join scripts.
 
-### Seoul — Random Forest Regressor
+### 🏯 Seoul — Random Forest Regressor
 
 | Metric | Value |
 |---|---|
@@ -579,7 +618,7 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | Data source | Seoul OpenData OA-15182 따릉이 per-trip log + Open-Meteo historical weather (Jan 2022 – Dec 2025) |
 | Scaling | None (RF is scale-invariant — scaling removed from pipeline) |
 
-### Top Feature Importances
+#### 🔝 Seoul Top Feature Importances
 
 | Rank | Feature | Importance |
 |---|---|---|
@@ -594,9 +633,9 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | 9 | `month` | 0.008 |
 | 10 | `year` | 0.007 |
 
-**Key insight surfaced by the model:** `HOUR` dominates the forecast (0.53), with `TEMPERATURE` (0.22) and `RAINFALL` (0.09) the strongest weather signals — a different shape from the prior UCI 2017–2018 baseline (TEMPERATURE 0.40, HOUR 0.29), which captured a single year of a then-young system. The new 4-year window (2022–2025) reflects a mature, commuter-driven Seoul fleet at ~7× the previous trip volume, so the hour-of-day signal dominates the same way it does in NYC (HOUR 0.53), DC (HOUR 0.64), and London (HOUR 0.72). `VISIBILITY` drops out of the top 10 because Open-Meteo returns a near-constant value (2000) for Seoul — the Random Forest correctly identifies it as non-informative.
+💡 **Key insight surfaced by the model:** `HOUR` dominates the forecast (0.53), with `TEMPERATURE` (0.22) and `RAINFALL` (0.09) the strongest weather signals — a different shape from the prior UCI 2017–2018 baseline (TEMPERATURE 0.40, HOUR 0.29), which captured a single year of a then-young system. The new 4-year window (2022–2025) reflects a mature, commuter-driven Seoul fleet at ~7× the previous trip volume, so the hour-of-day signal dominates the same way it does in NYC (HOUR 0.53), DC (HOUR 0.64), and London (HOUR 0.72). `VISIBILITY` drops out of the top 10 because Open-Meteo returns a near-constant value (2000) for Seoul — the Random Forest correctly identifies it as non-informative.
 
-### NYC — Random Forest Regressor
+### 🗽 NYC — Random Forest Regressor
 
 | Metric | Value |
 |---|---|
@@ -609,7 +648,7 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | Data source | BigQuery `new_york_citibike.citibike_trips` (2014–2018) + Open-Meteo historical weather |
 | Rows | 34,187 hourly observations |
 
-### NYC Top Feature Importances
+#### 🔝 NYC Top Feature Importances
 
 | Rank | Feature | Importance |
 |---|---|---|
@@ -624,9 +663,9 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | 9 | `WIND_SPEED` | 0.006 |
 | 10 | `SEASONS_Autumn` | 0.004 |
 
-**Key insight:** NYC's HOUR dominance (0.53 vs 0.29 for the old UCI Seoul baseline) reflects the intensity of New York's commuter cycling peaks. `year` ranks 3rd (0.09) — a strong growth trend as Citi Bike expanded from 2014 to 2018 — which Seoul and London don't show as prominently. The same trend is why the true future hold-out is hard for NYC: tree splits on `year` cannot go beyond the last year seen, so the model under-predicts the newest months (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
+💡 **Key insight:** NYC's HOUR dominance (0.53 vs 0.29 for the old UCI Seoul baseline) reflects the intensity of New York's commuter cycling peaks. `year` ranks 3rd (0.09) — a strong growth trend as Citi Bike expanded from 2014 to 2018 — which Seoul and London don't show as prominently. The same trend is why the true future hold-out is hard for NYC: tree splits on `year` cannot go beyond the last year seen, so the model under-predicts the newest months (see [How this system handles changing trends](#how-this-system-handles-changing-trends)).
 
-### Washington DC — Random Forest Regressor
+### 🏛️ Washington DC — Random Forest Regressor
 
 | Metric | Value |
 |---|---|
@@ -639,7 +678,7 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | Data source | Capital Bikeshare CSVs (2014–2018) + Open-Meteo historical weather |
 | Rows | 37,663 hourly observations |
 
-### Washington DC Top Feature Importances
+#### 🔝 Washington DC Top Feature Importances
 
 | Rank | Feature | Importance |
 |---|---|---|
@@ -654,7 +693,7 @@ See `data/prepare_city_data.py` for London column-mapping and NYC BigQuery SQL +
 | 9 | `WIND_SPEED` | 0.007 |
 | 10 | `SEASONS_Spring` | 0.002 |
 
-**Key insight:** DC's RMSE (123.09) is the lowest among the city-wide-volume models (Paris uses a normalised per-station scale) because Capital Bikeshare's hourly volumes are smaller than NYC's, making the absolute error lower. HOUR dominates even more strongly (0.64) — DC's commuter pattern is highly regular. `year` ranks 6th (0.01), unlike NYC's 3rd (0.09), because DC's system was already mature by 2014; its error rose only 3% on the true future hold-out.
+💡 **Key insight:** DC's RMSE (123.09) is the lowest among the city-wide-volume models (Paris uses a normalised per-station scale) because Capital Bikeshare's hourly volumes are smaller than NYC's, making the absolute error lower. HOUR dominates even more strongly (0.64) — DC's commuter pattern is highly regular. `year` ranks 6th (0.01), unlike NYC's 3rd (0.09), because DC's system was already mature by 2014; its error rose only 3% on the true future hold-out.
 
 ---
 
@@ -675,34 +714,32 @@ The ~16× spread between summer rush and middle-of-night confirms the model capt
 
 ## 🧩 Key Concepts Implemented
 
-- Train vs. inference separation with a shared feature pipeline
-- Reproducible feature-schema persistence and training limited to inputs available at prediction time
-- Service-layer pattern (decouples API from ML logic)
-- Lazy singleton artifact loading (no import-time crashes when artifacts are missing)
-- Pydantic v2 input validation at the API boundary
-- Tree-model awareness — no scaling overhead since RF is scale-invariant
-- Honest, reproducible metric reporting (RMSE in target units)
+- 🔀 Train vs. inference separation with a shared feature pipeline
+- 📋 Reproducible feature-schema persistence and training limited to inputs available at prediction time
+- 🧩 Service-layer pattern (decouples API from ML logic)
+- ⏳ Lazy singleton artifact loading (no import-time crashes when artifacts are missing)
+- 🛡️ Pydantic v2 input validation at the API boundary
+- 🌲 Tree-model awareness — no scaling overhead since RF is scale-invariant
+- 📏 Honest, reproducible metric reporting (RMSE in target units)
 
 ---
 
 ## ⚠️ Known Limitations
 
-- ~~No `requirements.txt` / `pyproject.toml` yet~~ — pinned in `requirements.txt` ✅
-- ~~No automated test suite (unit / integration)~~ — `tests/` with pytest + httpx ✅
-- ~~No CI/CD pipeline (GitHub Actions)~~ — lint → test → docker build on every push ✅
-- ~~No Dockerfile or containerised deployment~~ — `Dockerfile` + `docker-compose.yml` ✅
-- ~~No hyperparameter tuning (GridSearch / Optuna)~~ — **v4.0.0 shipped:** `pipeline/retrain_job.py` runs a 6-combo `n_estimators` × `max_features` sweep per city weekly on Vertex AI with an RMSE gate before promoting to MLflow Production ✅ (GridSearch/Optuna not currently used; the sweep is sufficient at portfolio scale)
-- ~~No experiment tracking (MLflow / Vertex AI)~~ — **v4.0.0 shipped:** `pipeline/retrain_job.py` weekly sweep + GCS-backed MLflow + RMSE gate; **4 of 6 cities** live in MLflow Production registry (Seoul / London / NYC / DC). Paris and Chicago were open promotion candidates. *(Deactivated June 2026 — portfolio mode; GCS mlflow/ prefix deleted, Cloud Scheduler removed. Re-enable by redeploying `bike-demand-trigger` and restoring the cron.)* ✅
+### 📂 Data
+
 - **Paris 2022 source export dropped as a data-quality gate** — the 2022 export from opendata.paris.fr peaks 2h later than 2023+2024 in both AM and PM rush hours and is DST-consistent within 2022, which rules out a time-zone parsing cause on our side. 33% of available Paris source rows filtered out in v4.3.0 via a single reversible block in `data/fetch_paris_weather.py`. Root cause not identified (a source-export quirk or a genuine 2022 behaviour shift); revisit if it is found or upstream publishes a correction.
-- ~~"Chronological" split was not time-ordered for five cities~~ — five CSVs were stored in `DD/MM/YYYY` text order and never re-sorted, so the hold-out was days 25–31 of every month and published RMSEs were 3–41% optimistic. **v4.5.2:** `chronological_split` sorts by time first, guarded by two tests; honest RMSEs published ✅
-- **Holiday calendar not yet connected** — the dashboard sends "No Holiday" for every forecast hour. Next step: a per-city holiday calendar in the client
-- **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
 - **NYC source data gap** — the BigQuery `new_york_citibike` export has no rows for Oct 2016 – Mar 2017, so the model never sees a 2017 winter.
 - **Availability calibration sees only 7 days** — `station_snapshots` keeps 7 days, so thresholds and drain rates are weekly averages that miss one-off events. Every run so far (latest 2026-12-14, 6 days of data) measured red 0 / green 3 bikes in all four polled cities, the lowest values the job allows; the numbers are real and can move with the season. Paris and Seoul are not polled and always use the dashboard's capacity rule
-- ~~API instance ran out of memory on every `/predict`~~ — unlimited forests needed 515–766 MiB in a 512 MiB Cloud Run instance, so each request killed the instance and the next one cold-started (3–8 s per city). **v4.5.1:** size-capped forests stored compressed (38 MB on disk for six), verified on Cloud Run with zero memory-limit errors, guarded by a CI size gate ✅
+
+### 🤖 Models
+
+- **Holiday calendar not yet connected** — the dashboard sends "No Holiday" for every forecast hour. Next step: a per-city holiday calendar in the client
+- **No drift detection or retraining policy yet** — no scheduled job compares each city's predictions with actual demand or live weather with the training baseline, and the retraining job is paused. Demand levels do shift (NYC growth, Seoul's 2025 fall, Chicago's 2021 step), and the measured answer is monitoring plus retraining on fresh data (see [How this system handles changing trends](#how-this-system-handles-changing-trends)). Targeted in v4.7.0.
+
+### 🔐 API
+
 - No request authentication or rate-limiting on the API. Production option: Google Cloud API Gateway with API keys in front of Cloud Run, plus Cloud Armor rate limiting
-- ~~No structured logging or observability hooks~~ — structured JSON → Cloud Logging + Prometheus `/metrics` shipped in v2.1.0 ✅
-- ~~Dataflow streaming pipeline has no always-free tier (~$0.05/hr on e2-medium) — run only for demos~~ — **Superseded 2026-05-25 by v3.1.0:** Cloud Run `gbfs-poller` + Cloud Scheduler (every 5 min) + BigQuery 7-day partitioned `station_snapshots` table replaces the Dataflow path at zero always-free-tier cost ✅
 
 ---
 
@@ -882,7 +919,7 @@ Six city datasets are normalised to a common 14-column Seoul schema before train
 
 **Shared schema (14 columns):** `DATE`, `HOUR`, `TEMPERATURE`, `HUMIDITY`, `WIND_SPEED`, `VISIBILITY`, `DEW_POINT_TEMPERATURE`, `SOLAR_RADIATION`, `RAINFALL`, `SNOWFALL`, `SEASONS`, `HOLIDAY`, `FUNCTIONING_DAY`, `RENTED_BIKE_COUNT`
 
-### Data terms and attribution
+### ⚖️ Data terms and attribution
 
 Each source keeps its own licence and terms; this project follows them and is not affiliated with or endorsed by any bike-share operator or transport authority. Operator names are used only to identify where the data comes from.
 
@@ -908,7 +945,7 @@ Each source keeps its own licence and terms; this project follows them and is no
 
 ---
 
-## 📄 License
+## 📜 License
 
 **All rights reserved.** © 2026 Deepan Mehta. The code is published for viewing only; no licence is granted to use, copy, modify or distribute it without written permission — see [LICENSE](LICENSE). Versions up to and including `2e29341` (release `v4.5.1`) were released under the MIT License, and copies of those versions stay under it.
 

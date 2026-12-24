@@ -49,3 +49,8 @@ docs/GCP_COST_REPORT_JUL_2026.md
 PROJECT-STATUS.md
 # private interview-prep reports — local reference only, never published
 /interview-notes/
+
+# Agent working files, kept on this PC only
+/CLAUDE.md
+/workflow_status.md
+/workflow_status_archive*.md
